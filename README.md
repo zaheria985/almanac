@@ -141,10 +141,13 @@ container from the same image makes a checked nightly backup of the database.
 
 ## License
 
-Copyright (C) 2026 the Almanac authors.
+Copyright (C) 2026 zaheria985.
 
 This program is free software: you can redistribute it and/or modify it under the terms of the
 GNU General Public License version 3 as published by the Free Software Foundation. It is
 distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the
 implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See [LICENSE](LICENSE)
 for the full text.
+
+Attribution is required: if you share Almanac or something based on it, keep the [NOTICE](NOTICE)
+file and credit "Almanac by zaheria985" with a link to https://github.com/zaheria985/almanac.
