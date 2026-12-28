@@ -1,10 +1,13 @@
-/* Almanac weather page: draws /api/v1/page and /api/v1/page/chart into the layout of the
-   approved mockup v9. Refreshes about once a minute without reloading. No outside scripts. */
+/* Almanac weather page: draws /api/v1/page and /api/v1/page/chart into the page.
+   Refreshes about once a minute without reloading. No outside scripts. */
 (function () {
   'use strict';
   var DEG = '°', DASH = '—', MID = ' · ';
   var TZ = 'UTC';  // replaced by the server's zone (page.tz) before anything is shown
-  var state = { page: null, fetchedAt: 0, range: '24h', strikes: null };
+  // fail: null, 'down' (no good answer to the last request) or 'signin' (a sign-in in front of the app said 401)
+  var state = { page: null, fetchedAt: 0, askedAt: 0, asks: 0, fail: null, range: '24h', chart: null, strikes: null };
+  var LIMIT_MS = 20000;  // a request without an answer by then has failed
+  var OLD_MS = 150000;   // two refreshes missed: the page is old even if no request failed (device asleep)
 
   function $(id) { return document.getElementById(id); }
   function has(v) { return v !== null && v !== undefined && !(typeof v === 'number' && isNaN(v)); }
@@ -60,7 +63,8 @@
     setHTML('h-temp', (has(c.temp) ? Number(c.temp).toFixed(1) : DASH) + '<span>' + DEG + 'F</span>');
     $('h-temp').parentNode.style.color = has(c.temp) ? tb(c.temp) : '#9aa0a6';
     setHTML('h-place', P.place ? esc(P.place) + MID : '');
-    setHTML('h-time', P.reading_ts ? clock(P.reading_ts) : DASH);
+    var at = P.stale.why === 'outdoor' || P.stale.why === 'temperature' ? P.stale.last_ok_ts : P.reading_ts;
+    setHTML('h-time', at ? clock(at) : DASH);
     setHTML('tbar', lowHighBar(c.temp, c.today_low, c.today_high));
     setHTML('t-feels', deg(c.feels_like));
     setHTML('t-dew', deg(c.dewpoint));
@@ -89,7 +93,7 @@
     var uv = 'UV <b>' + (has(c.uv) ? Math.round(c.uv) : DASH) + '</b>' + (c.uv_word ? ' ' + c.uv_word : '');
     if (has(c.sunshine_h)) uv += MID + '<b>' + Number(c.sunshine_h).toFixed(1) + ' h</b> sunshine';
     setHTML('s-uv', uv);
-    // rain: raining only when the rain rate is above zero (never the gateway's flag)
+    // rain: a dash when no rain reading came; raining only when the rain rate is above zero (never the gateway's flag)
     var rn = $('r-now');
     if (!has(c.raining)) { rn.textContent = DASH; rn.style.color = '#cbd5e1'; }
     else if (c.raining) { rn.textContent = 'Raining'; rn.style.color = '#7DD3FC'; }
@@ -140,10 +144,15 @@
   }
 
   /* ---- rain ---- */
+  // rain counted at the first reading after a gap: it did not all fall just then
+  function gapRain(v) { return Number(v).toFixed(2) + ' in of the rain fell during a gap in the readings'; }
   function renderRain(Rn) {
     function chip(id, k, v) { setHTML(id, k + ' ' + (has(v) ? Number(v).toFixed(2) : DASH)); }
     chip('rn-hour', 'Hour', Rn.hour); chip('rn-today', 'Today', Rn.today); chip('rn-event', 'Event', Rn.event);
     chip('rn-week', 'Wk', Rn.week); chip('rn-month', 'Mo', Rn.month); chip('rn-year', 'Yr', Rn.year);
+    var note = $('rn-gap'), gap = Rn.hour_catchup > 0;
+    if (!note && gap) { note = document.createElement('div'); note.id = 'rn-gap'; note.className = 'fcnote live'; $('rbars').parentNode.insertBefore(note, $('rbars')); }
+    if (note) { note.hidden = !gap; note.textContent = gap ? 'last hour: ' + gapRain(Rn.hour_catchup) : ''; }
     var d = Rn.bars, L = 6, Rr = 434, B = 104, Tp = 34, n = d.length, bw = (Rr - L) / n;
     var mx = 0; d.forEach(function (b) { if (has(b.rain) && b.rain > mx) mx = b.rain; });
     if (mx < 0.1) mx = 0.1;
@@ -160,7 +169,7 @@
       else {
         if (runStart >= 0) { noData(runStart, i - 1); runStart = -1; }
         var h = b.rain > 0 ? Math.max(3, (B - Tp) * b.rain / mx) : 0;
-        if (h) s += '<rect x="' + x.toFixed(1) + '" y="' + (B - h).toFixed(1) + '" width="' + (bw * .6).toFixed(1) + '" height="' + h.toFixed(1) + '" rx="2" fill="#60a5fa"/><text x="' + (x + bw * .3).toFixed(1) + '" y="' + (B - h - 3).toFixed(1) + '" text-anchor="middle" fill="#93C5FD" font-size="13" font-weight="700">' + (b.rain > 0 && b.rain < 0.01 ? b.rain.toFixed(3) : b.rain.toFixed(2)) + '</text>';
+        if (h) s += '<rect x="' + x.toFixed(1) + '" y="' + (B - h).toFixed(1) + '" width="' + (bw * .6).toFixed(1) + '" height="' + h.toFixed(1) + '" rx="2" fill="#60a5fa"/><text x="' + (x + bw * .3).toFixed(1) + '" y="' + (B - h - 3).toFixed(1) + '" text-anchor="middle" fill="#93C5FD" font-size="13" font-weight="700">' + (b.rain < 0.01 ? b.rain.toFixed(3) : b.rain.toFixed(2)).replace(/^0/, '') + '</text>';
         else s += '<rect x="' + x.toFixed(1) + '" y="' + (B - 1.5) + '" width="' + (bw * .6).toFixed(1) + '" height="1.5" fill="rgba(255,255,255,.18)"/>';
       }
       var lb = i === n - 1 ? 'Today' : (i % 4 === 0 && i < n - 2) ? dayLabel(b.day) : '';
@@ -174,9 +183,11 @@
   function renderPast(Pw) {
     var y = Pw.yesterday;
     if (!has(y.high) && !has(y.low) && !has(y.rain) && !has(y.gust)) setHTML('p-yday', DASH);
-    else setHTML('p-yday', 'high <b>' + deg(y.high) + '</b>' + MID + 'low <b>' + deg(y.low) + '</b>' + MID + 'rain <b>' + fx(y.rain, 2) + '</b>' + MID + 'gust <b>' + (has(y.gust) ? Math.round(y.gust) : DASH) + '</b>' + (y.gust_dir_name ? ' ' + y.gust_dir_name : ''));
+    else setHTML('p-yday', 'high <b>' + deg(y.high) + '</b>' + MID + 'low <b>' + deg(y.low) + '</b>' + MID + 'rain <b>' + fx(y.rain, 2) + '</b>' + MID + 'gust <b>' + (has(y.gust) ? Math.round(y.gust) : DASH) + '</b>' + (y.gust_dir_name ? ' ' + y.gust_dir_name : '') +
+      (y.part ? MID + '<span style="color:#FCD34D">' + esc(y.part) + '</span>' : '') +
+      (y.rain_catchup > 0 ? MID + '<span style="color:#FCD34D">' + gapRain(y.rain_catchup) + '</span>' : ''));
     var m = Pw.month;
-    setHTML('p-month', 'rain <b style="color:#7DD3FC">' + (has(m.rain) ? Number(m.rain).toFixed(2) + ' in' : DASH) + '</b>' + MID + '<b>' + (has(m.frost_nights) ? m.frost_nights : DASH) + '</b> frost night' + (m.frost_nights === 1 ? '' : 's'));
+    setHTML('p-month', 'rain <b style="color:#7DD3FC">' + (has(m.rain) ? Number(m.rain).toFixed(2) + ' in' : DASH) + '</b>' + MID + '<b>' + (has(m.frost_nights) ? m.frost_nights : DASH) + '</b> frost night' + (m.frost_nights === 1 ? '' : 's') + (has(m.frost_f) ? ' (' + deg(m.frost_f) + ' or below)' : ''));
     // vs normal: today's AREA HISTORY normals, and yesterday's station high and low against theirs
     var n = Pw.normal;
     if (!n) setHTML('p-normal', '<span class="quiet">area history not loaded yet</span>');
@@ -341,6 +352,9 @@
   function icn(name, size) { return '<span class="mdi mdi-' + name + ' ic" style="color:' + (IC[name] || '#B0BEC5') + (size ? ';font-size:' + size + 'px' : '') + '"></span>'; }
   function hourWord(h) { return h === 0 ? '12 AM' : h === 12 ? '12 PM' : h < 12 ? h + ' AM' : (h - 12) + ' PM'; }
   function ago(sec) { return sec < 5400 ? Math.max(1, Math.round(sec / 60)) + ' min' : Math.round(sec / 3600) + ' h'; }
+  function dayClock(ts) { return weekday(ts) + ' ' + clock(ts); }
+  // ' from Fri 6:00 AM' for an alert that is out but starts later
+  function fromWord(al, now) { return al.onset && al.onset > now ? ' from ' + dayClock(al.onset) : ''; }
   function whenTs(ts, now) { return clock(ts) + (now - ts > 72000 ? ' ' + monthDay(ts) : ''); }
 
   // a forecast's freshness: '' when fresh; a note when old (numbers greyed); null when unavailable
@@ -373,21 +387,28 @@
   }
 
   var LEVEL = { notice: '#1E40AF', warning: '#1D4ED8', severe: '#B91C1C' };
+  // the night is not known whole, but its known hours already call for a frost level or a blanket
+  function nightLeast(N) { return !!N.frost_at_least || N.blankets_at_least.some(function (g) { return g.garment; }); }
   function renderWarnings(P) {
+    var N = P.tonight, unk = N && N.known === false;
     var y = '<span class="wl">YOUR YARD</span>';
     if (P.yard_warnings.length) {
       P.yard_warnings.forEach(function (w) {
         y += '<span class="chip" style="background:' + (LEVEL[w.level] || LEVEL.notice) + '"><span class="mdi mdi-' + w.icon + '" style="color:#fff"></span><span class="x" style="color:#fff">' + esc(w.text) + '</span></span>';
       });
-    } else {
+    } else if (!unk) {
       y += '<span class="chip"><span class="mdi mdi-check-circle-outline" style="color:#86EFAC"></span><span class="x">No yard warnings</span></span>';
+    }
+    if (unk) {
+      y += '<span class="chip"><span class="mdi mdi-help-circle-outline" style="color:#FCD34D"></span><span class="x">' + (nightLeast(N) ? 'Rest of the night' : N.blankets_at_least.length ? 'Frost and blankets' : 'Frost') + ' not known: ' + esc(N.unknown_reason) + '</span></span>';
     }
     setHTML('w-yard', y);
     var A = P.alerts, a = '<span class="wl">AREA &middot; NATIONAL WEATHER SERVICE</span>';
     A.active.forEach(function (al, i) {
-      a += '<button class="chip" data-alert="' + i + '" style="background:#B91C1C"><span class="mdi mdi-alert" style="color:#fff"></span><span class="x" style="color:#fff">' + esc(al.event) + (al.ends ? ' until ' + esc(weekday(al.ends) + ' ' + clock(al.ends)) : '') + '</span></button>';
+      a += '<button class="chip" data-alert="' + i + '" style="background:#B91C1C"><span class="mdi mdi-alert" style="color:#fff"></span><span class="x" style="color:#fff">' + esc(al.event) + fromWord(al, P.now) + (al.ends ? ' until ' + esc(weekday(al.ends) + ' ' + clock(al.ends)) : '') + '</span></button>';
     });
-    if (A.state.state !== 'ok') {
+    // an alert that ended while Almanac did not answer: whether another is out is not known
+    if (A.state.state !== 'ok' || (A.dropped && isOld())) {
       a += '<span class="chip"><span class="mdi mdi-help-circle-outline" style="color:#FCD34D"></span><span class="x">Alerts unavailable' + (A.state.last_ok_ts ? ' since ' + whenTs(A.state.last_ok_ts, P.now) : '') + '</span></span>';
     } else if (!A.active.length) {
       a += '<span class="chip"><span class="mdi mdi-check-circle-outline" style="color:#86EFAC"></span><span class="x">No active alerts</span></span>';
@@ -398,14 +419,14 @@
     }
     setHTML('w-area', a);
     var open = $('alert-text');
-    if (open && !A.active.length) open.remove();
+    if (open && !A.active.some(function (al) { return String(al.id) === open.getAttribute('data-id'); })) open.remove();
   }
   function showAlert(i) {
     var al = state.page && state.page.alerts.active[i]; if (!al) return;
     var e = $('alert-text');
     if (!e) { e = document.createElement('div'); e.id = 'alert-text'; e.className = 'card'; e.style.marginBottom = '8px'; $('w-area').parentNode.insertAdjacentElement('afterend', e); }
-    else if (e.getAttribute('data-i') === String(i)) { e.remove(); return; }
-    e.setAttribute('data-i', String(i));
+    else if (e.getAttribute('data-id') === String(al.id)) { e.remove(); return; }
+    e.setAttribute('data-id', String(al.id));
     e.innerHTML = '<div class="ctitle"><span class="t">' + esc(al.event.toUpperCase()) + '</span><span class="tag ar">National Weather Service</span></div>' +
       (al.headline ? '<div style="font-size:16px;font-weight:700;padding:2px 4px 6px">' + esc(al.headline) + '</div>' : '') +
       (al.description ? '<div style="font-size:15px;white-space:pre-wrap;padding:0 4px 6px">' + esc(al.description) + '</div>' : '') +
@@ -422,58 +443,62 @@
     var note = fcNote(F.state, P.now, 'forecast');
     if (!N) { setHTML('tonight', note || '<span class="quiet nb">' + DASH + '</span>'); return; }
     var win = hourWord(nw.start_hour).replace(':00', '') + '–' + hourWord(nw.end_hour);
-    function shown(v) {  // whole degrees, unless rounding would cross a blanket threshold
-      if (!has(v)) return DASH;
-      var cross = (nw.limits || []).some(function (L) { return v < L && Math.round(v) >= L; });
-      return (cross ? Number(v).toFixed(1) : Math.round(v)) + DEG;
-    }
-    function tile(icon, v, label, dim) {
+    function shown(k) { return N.shown && has(N.shown[k]) ? N.shown[k] + DEG : DASH; }  // rounded by the app, one rule for card and notice (predict.shown)
+    function tile(icon, k, label, dim) {
+      var v = N[k];
       var col = dim ? '#9aa0a6' : has(v) ? tb(v) : '#9aa0a6';
-      return '<div class="tile"' + (dim ? ' style="background:rgba(255,255,255,.035)"' : '') + '><span class="mdi mdi-' + icon + '" style="color:' + col + '"></span><div class="v" style="color:' + col + '">' + shown(v) + '</div><div class="l">' + label + '</div></div>';
+      return '<div class="tile"' + (dim ? ' style="background:rgba(255,255,255,.035)"' : '') + '><span class="mdi mdi-' + icon + '" style="color:' + col + '"></span><div class="v" style="color:' + col + '">' + shown(k) + '</div><div class="l">' + label + '</div></div>';
     }
+    var unk = N.known === false;  // some hours of the night have neither a reading nor a forecast
     var s = (F.state.state === 'unavailable' ? note : '') + '<div class="' + (F.state.state === 'old' ? 'oldfc' : '') + '">' + (F.state.state === 'old' ? note : '');
-    var Y = N.yard_wind || {}, both = !Y.known && has(N.feels_yard);
+    var Y = N.yard_wind || {}, both = has(N.feels_yard);
     // the badge claims a yard prediction only for what is one: the low is the plain area
     // forecast until a yard correction is learned, while the yard-wind figures are the yard's
     var tag = $('tonight-tag');
     if (tag) {
       var yardLow = !N.low_is_area, yardWind = has(N.feels_yard) && !!Y.source;
-      tag.textContent = yardLow ? 'Your yard (predicted)' : yardWind ? 'Area low · yard wind' : 'Area forecast';
-      tag.className = 'tag ' + (yardLow || yardWind ? 'yd' : 'ar');
+      tag.textContent = unk ? 'Your yard' : yardLow ? 'Your yard (predicted)' : yardWind ? 'Area low · yard wind' : 'Area forecast';
+      tag.className = 'tag ' + (unk || yardLow || yardWind ? 'yd' : 'ar');
     }
-    var feelsTile = tile('thermometer-lines', N.coldest_feels, 'Coldest feels<br>' + win);
-    if (both) {  // still learning the yard's wind: both figures, yard first, neither picked
+    var feelsTile = tile('thermometer-lines', 'coldest_feels', 'Coldest feels<br>' + win);
+    if (both) {  // both figures for good, learned or not, yard first, neither picked
       var cy = tb(N.feels_yard), ca = has(N.feels_area) ? tb(N.feels_area) : '#9aa0a6';
-      feelsTile = '<div class="tile"><span class="mdi mdi-thermometer-lines" style="color:' + cy + '"></span><div class="v v2"><span style="color:' + cy + '">' + shown(N.feels_yard) + '</span> <span><span style="color:#9aa0a6;font-weight:400">/ </span><span style="color:' + ca + '">' + shown(N.feels_area) + '</span></span></div><div class="l">Coldest feels<br>yard / area wind</div></div>';
+      feelsTile = '<div class="tile"><span class="mdi mdi-thermometer-lines" style="color:' + cy + '"></span><div class="v v2"><span style="color:' + cy + '">' + shown('feels_yard') + '</span> <span><span style="color:#9aa0a6;font-weight:400">/ </span><span style="color:' + ca + '">' + shown('feels_area') + '</span></span></div><div class="l">Coldest feels<br>yard / area wind</div></div>';
     }
     s += '<div class="tiles" style="grid-template-columns:repeat(3,minmax(0,1fr));margin-top:0">' +
-      tile('thermometer-low', N.yard_low, 'Low') + feelsTile +
-      tile('map-outline', N.area_low, 'Area low', true) + '</div>';
+      tile('thermometer-low', 'yard_low', 'Low') + feelsTile +
+      tile('map-outline', 'area_low', 'Area low', true) + '</div>';
     var ywWhy = '';
     if (Y.source === 'ratio_so_far') ywWhy = 'yard wind = forecast wind × ' + Number(Y.ratio).toFixed(2) + ', from ' + Y.paired_hours + ' paired hour' + (Y.paired_hours === 1 ? '' : 's') + ' so far';
     else if (Y.source === 'station') ywWhy = 'yard wind = the station\'s measured wind ' + (Y.measured_span === 'night' ? 'tonight' : 'in the last hour') + ', ' + fx(Y.measured_wind, 1) + ' mph';
-    if (Y.known && has(N.feels_area)) {
-      s += '<div class="quiet" style="text-align:center;padding-top:6px">with area wind ' + shown(N.feels_area) + ' · yard wind is ' + Math.round(Y.ratio * 100) + '% of the forecast</div>';
-    } else if (!Y.known) {
+    if (unk) {
+      s += '<div style="text-align:center;padding-top:6px;font-size:15px;color:#b4b9bf">' + (has(N.known_low) ? 'hours known so far: low ' + shown('known_low') + (has(N.known_feels) ? ' · feels ' + shown('known_feels') : '') : win) + '</div>';
+    } else if (Y.known) {
+      s += '<div class="quiet" style="text-align:center;padding-top:6px">' + win + ' · yard wind is ' + Math.round(Y.ratio * 100) + '% of the forecast</div>';
+    } else {
       s += '<div style="text-align:center;padding-top:6px;font-size:15px;color:#b4b9bf">' + (both ? win + ' · ' : '') + 'still learning your yard\'s wind (' + (Y.nights || 0) + ' of ' + (Y.need || 14) + ' nights)' + (ywWhy && both ? '<br><span class="quiet">' + ywWhy + '</span>' : '') + '</div>';
     }
-    var fbg = { none: 'rgba(255,255,255,.07)', possible: 'rgba(91,143,214,.18)', likely: 'rgba(91,143,214,.30)', hard_freeze: 'rgba(91,143,214,.45)' }[N.frost] || 'rgba(255,255,255,.07)';
+    var fbg = { none: 'rgba(255,255,255,.07)', possible: 'rgba(91,143,214,.18)', likely: 'rgba(91,143,214,.30)', hard_freeze: 'rgba(91,143,214,.45)' }[N.frost || N.frost_at_least] || 'rgba(255,255,255,.07)';
+    // not known: say so with the reason; what the known hours already call for shows as "At least"
+    function unkVal(least) { return '<span class="v" style="color:#FCD34D">' + (least ? 'At least ' + esc(least) : 'Not known: ' + esc(N.unknown_reason)) + '</span>'; }
     s += '<div style="display:flex;flex-direction:column;gap:6px;margin-top:8px">';
-    s += '<div class="pill" style="height:40px;background:' + fbg + '"><span class="k"><span class="mdi mdi-snowflake-alert" style="color:#b9d2f5"></span>Frost risk</span><span class="v" style="color:' + (N.frost === 'none' ? '#e8e8e8' : '#b9d2f5') + '">' + esc(N.frost_word || DASH) + '</span></div>';
+    s += '<div class="pill wear" style="background:' + fbg + '"><span class="k"><span class="mdi mdi-snowflake-alert" style="color:#b9d2f5"></span>Frost risk</span>' + (unk ? unkVal(N.frost_at_least_word && N.frost_at_least_word.toLowerCase()) : '<span class="v" style="color:' + (N.frost === 'none' ? '#e8e8e8' : '#b9d2f5') + '">' + (N.correction_lighter && N.frost_yard_low !== N.frost ? '<span style="color:' + (N.frost_yard_low === 'none' ? '#e8e8e8' : '#b9d2f5') + '">' + esc(N.frost_yard_low_word) + ' by yard low</span><br>' + esc(N.frost_word) + ' by area low' : esc(N.frost_word || DASH)) + '</span>') + '</div>';
     function gcol(g) { return /^no /i.test(g) ? '#9aa0a6' : '#FCD34D'; }
-    N.blankets.forEach(function (g, i) {
-      var v = '<span class="v" style="color:' + gcol(g.garment) + '">' + esc(g.garment) + '</span>';
+    (unk ? N.blankets_at_least : N.blankets).forEach(function (g, i) {
+      var v = unk ? unkVal(g.garment) : '<span class="v" style="color:' + gcol(g.garment) + '">' + esc(g.garment) + '</span>';
       var gy = both && N.blankets_yard ? N.blankets_yard[i] : null, ga = both && N.blankets_area ? N.blankets_area[i] : null;
-      if (gy && ga && gy.garment !== ga.garment) {  // the two winds disagree: show both outcomes
-        v = '<span class="v" style="text-align:right;line-height:1.25"><span style="color:' + gcol(gy.garment) + '">' + esc(gy.garment) + ' by yard wind</span><br><span style="color:' + gcol(ga.garment) + '">' + esc(ga.garment) + ' by area wind</span></span>';
-        s += '<div class="pill" style="height:auto;min-height:40px;padding-top:5px;padding-bottom:5px">';
-      } else {
-        s += '<div class="pill" style="height:40px">';
-      }
-      s += '<span class="k"><span class="mdi mdi-horse-variant" style="color:#FCD34D"></span>' + esc(g.horses) + '</span>' + v + '</div>';
+      var says = [];
+      if (gy && ga && gy.garment !== ga.garment) says = [[gy.garment, 'yard wind'], [ga.garment, 'area wind']];  // the two winds disagree: show both outcomes
+      // a learned correction makes the yard warmer than the area forecast, and the blanket lighter: the area low's outcome too
+      var gl = !unk && N.blankets_area_low ? N.blankets_area_low[i] : null, one = (ga || (N.blankets_area || [])[i] || {}).garment;
+      if (gl && !says.length && gl.garment !== one) says = [[one, 'yard low']];
+      if (gl && says.length && !says.some(function (x) { return x[0] === gl.garment; })) says.push([gl.garment, 'area low']);
+      if (says.length) v = '<span class="v">' + says.map(function (x) { return '<span style="color:' + gcol(x[0]) + '">' + esc(x[0]) + ' by ' + x[1] + '</span>'; }).join('<br>') + '</span>';
+      s += '<div class="pill wear"><span class="k"><span class="mdi mdi-horse-variant" style="color:#FCD34D"></span>' + esc(g.horses) + '</span>' + v + '</div>';
     });
     s += '</div>';
-    if (N.in_progress) s += '<div class="quiet" style="text-align:center;padding-top:6px">night under way: the station\'s lowest so far counts</div>';
+    if (unk && nightLeast(N)) s += '<div class="fcnote" style="padding:6px 6px 0">rest of the night not known: ' + esc(N.unknown_reason) + '</div>';
+    if (N.in_progress && N.measured_readings) s += '<div class="quiet" style="text-align:center;padding-top:6px">night under way: the station\'s lowest so far counts</div>';
     setHTML('tonight', s + '</div>');
   }
 
@@ -704,8 +729,8 @@
   function spTicker(P, al) {
     var c = P.current, lines = [];
     if (P.special.test) lines.push('TEST - NOT A REAL ALERT');
-    al.forEach(function (a) { lines.push(String(a.event).toUpperCase() + (a.ends ? ' ' + untilWord(a.ends, P.now).toUpperCase() : '')); });
-    if (!P.stale.stale) {
+    al.forEach(function (a) { lines.push((a.event + fromWord(a, P.now)).toUpperCase() + (a.ends ? ' ' + untilWord(a.ends, P.now).toUpperCase() : '')); });
+    if (!P.stale.stale || P.stale.why === 'temperature') {
       if (has(c.wind_gust) && c.wind_gust > 0) lines.push('GUSTS ' + Math.round(c.wind_gust) + ' MPH' + (c.wind_dir_name ? ' FROM ' + c.wind_dir_name : ''));
       if (has(c.rain_rate) && c.rain_rate > 0) lines.push('RAIN ' + Number(c.rain_rate).toFixed(2) + ' IN/H');
       if (c.pressure_trend && c.pressure_trend.word && c.pressure_trend.word !== 'steady') lines.push('PRESSURE ' + String(c.pressure_trend.word).toUpperCase());
@@ -727,16 +752,17 @@
     var a = al[0], test = !!a.test;
     var s = '<span class="mdi mdi-' + esc(a.icon) + ' big"></span><div class="grow">' +
       '<div style="display:flex;align-items:baseline;gap:16px;flex-wrap:wrap"><span class="ev">' + esc(String(a.event).toUpperCase()) + '</span>' +
-      (a.ends ? '<span class="until">' + esc(untilWord(a.ends, P.now)) + '</span>' : '') + '</div>' +
+      (a.ends || fromWord(a, P.now) ? '<span class="until">' + esc((fromWord(a, P.now) + (a.ends ? ' ' + untilWord(a.ends, P.now) : '')).trim()) + '</span>' : '') + '</div>' +
       (a.line ? '<div class="ins">' + esc(a.line) + '</div>' : '') +
       (a.area ? '<div class="wh">' + esc(a.area) + '</div>' : '');
     if (al.length > 1) {
       s += '<div class="also">' + al.slice(1).map(function (b, i) {
-        return '<button class="sp-btn" type="button" data-full="' + (i + 1) + '"><span class="mdi mdi-alert"></span>also ' + esc(b.event) + (b.ends ? ' ' + esc(untilWord(b.ends, P.now)) : '') + '</button>';
+        return '<button class="sp-btn" type="button" data-full="' + (i + 1) + '"><span class="mdi mdi-alert"></span>also ' + esc(b.event) + fromWord(b, P.now) + (b.ends ? ' ' + esc(untilWord(b.ends, P.now)) : '') + '</button>';
       }).join('') + '</div>';
     }
     s += '</div><div class="side">' + (test ? '<span class="tag test">TEST &mdash; not a real alert</span>' : '<span class="tag rd">Area &middot; National Weather Service</span>') +
-      '<button class="sp-btn" type="button" data-full="0"><span class="mdi mdi-chevron-down"></span>Full alert text</button></div>';
+      '<button class="sp-btn" type="button" data-full="0"><span class="mdi mdi-chevron-down"></span>Full alert text</button>' +
+      '<button class="sp-btn" type="button" data-back="1"><span class="mdi mdi-arrow-left"></span>back to normal page</button></div>';
     setHTML('sp-banner', s);
   }
   var fullOpen = null;
@@ -753,7 +779,7 @@
     e.hidden = false;
   }
   function spNow(P) {
-    var c = P.current, stale = P.stale.stale;
+    var c = P.current, stale = P.stale.stale && P.stale.why !== 'temperature';  // the other values are from now
     var t = $('sp-temp');
     t.innerHTML = has(c.temp) && !stale ? Math.round(c.temp) + '<span>' + DEG + 'F</span>' : DASH;
     t.style.color = has(c.temp) && !stale ? tb(c.temp) : '#9aa0a6';
@@ -774,7 +800,7 @@
     }
     setHTML('sp-press', ps);
     var where = (P.place ? esc(P.place) + MID : '') + (P.reading_ts ? 'reading at ' + clock(P.reading_ts) : '');
-    if (stale) where = '<span style="color:#FCD34D">station not heard since ' + (P.stale.last_ok_ts ? clock(P.stale.last_ok_ts) : DASH) + '</span>';
+    if (P.stale.why) where = '<span style="color:#FCD34D">' + silentText(P) + '</span>';
     setHTML('sp-place', where);
   }
   function spYard(P) {
@@ -785,6 +811,19 @@
       y += '<span class="chip" style="background:' + (LEVEL[w.level] || LEVEL.notice) + '"><span class="mdi mdi-' + w.icon + '" style="color:#fff"></span><span class="x" style="color:#fff">' + esc(w.text) + '</span></span>';
     });
     e.innerHTML = y; e.hidden = false;
+  }
+  // Tonight's frost risk and blanket lines: the Tonight card draws them, this card takes the lines
+  // it drew, so the two can never say different things.
+  function spTonight(P) {
+    renderTonight(P);
+    var night = $('tonight'), tag = $('tonight-tag'), e = $('sp-tonight');
+    function all(sel) { return Array.prototype.map.call(night.querySelectorAll(sel), function (x) { return x.outerHTML; }).join(''); }
+    if (!e) {
+      e = document.createElement('div'); e.id = 'sp-tonight'; e.className = 'card';
+      $('sp-yard').parentNode.insertBefore(e, $('sp-yard'));
+    }
+    e.innerHTML = '<div class="ctitle"><span class="t">TONIGHT</span><span class="' + tag.className + '">' + esc(tag.textContent) + '</span></div>' +
+      '<div class="sp-lines' + (night.querySelector('.oldfc') ? ' oldfc' : '') + '">' + (all('.pill') + all('.fcnote') || '<span class="quiet nb">' + DASH + '</span>') + '</div>';
   }
   function spMini(P) {
     var H = P.last_hour || [], L = 40, R = 464, T = 14, B = 180, o = '';
@@ -829,9 +868,9 @@
     setHTML('sp-six', s);
   }
   function spOnce(P) {
-    if (P.radar_url && !$('sp-radar').querySelector('iframe')) {
+    if (P.radar_marker_url && !$('sp-radar').querySelector('iframe')) {
       var f = document.createElement('iframe');
-      f.src = P.radar_url + '&marker=true'; f.title = 'Radar during the warning';
+      f.src = P.radar_marker_url; f.title = 'Radar during the warning';
       f.setAttribute('referrerpolicy', 'no-referrer');
       $('sp-radar').insertBefore(f, $('sp-radar').firstChild);
       var n = $('sp-radar-note'); if (n) n.remove();
@@ -852,72 +891,157 @@
     if (!on) { if (was) spDrop(); return; }
     if (!was) window.scrollTo(0, 0);
     $('sp-test').hidden = !S.test;
-    spOnce(P); spTicker(P, S.alerts); spBanner(P, S.alerts); spNow(P); spYard(P); spMini(P); spSix(P);
+    spOnce(P); spTicker(P, S.alerts); spBanner(P, S.alerts); spNow(P); spTonight(P); spYard(P); spMini(P); spSix(P);
     if (fullOpen !== null) spFull(fullOpen < S.alerts.length ? fullOpen : null, 'keep');
   }
   $('special').addEventListener('click', function (ev) {
     var b = ev.target.closest('[data-full]');
     if (b) { var v = b.getAttribute('data-full'); spFull(v === 'close' ? null : +v); return; }
+    if (ev.target.closest('[data-back]')) { spBack(); return; }
     if (ev.target.closest('#sp-ticker')) spFull(fullOpen === null ? 0 : null);
   });
-  $('sp-back').addEventListener('click', function () {
+  $('sp-back').remove();  // the way back is in the banner, on the first screen, not below the cards
+  function spBack() {
     var P = state.page; if (!P) return;
     writeDismissed(SpecialRules.dismiss(P.special.alerts));
     renderSpecial(P); renderWarnings(P);
-  });
+  }
   function spReopen() {
     writeDismissed([]);
     if (state.page) { renderSpecial(state.page); renderWarnings(state.page); }
   }
 
+  /* ---- is what the page shows still current? ---- */
+  function isOld() { return !!state.fail || Date.now() - state.fetchedAt > OLD_MS; }
+  function oldText() {
+    var since = dayClock(state.page.now).replace(/ /g, '\u00a0');  // the last good answer, by Almanac's own clock
+    if (state.fail === 'signin') return 'last update ' + since + MID + '<a href="" data-signin="1">Sign in again</a>';
+    if (state.fail) return 'Almanac not answering since ' + since;
+    return 'last update ' + since + ', checking now';
+  }
+  // a warning past its end time is not in force any more, whether or not Almanac answers
+  function dropEnded() {
+    var P = state.page, A = P.alerts, S = P.special, T = P.ticker;
+    var now = P.now + Math.max(0, Date.now() - state.fetchedAt) / 1000;
+    var active = SpecialRules.inForce(A.active, now), shown = SpecialRules.inForce(S.alerts, now);
+    if (active.length === A.active.length && shown.length === S.alerts.length) return;
+    var ends = T.ends || [];  // the ticker's first lines are the alerts, in this order
+    T.lines = T.lines.filter(function (line, i) { return !ends[i] || ends[i] > now; });
+    T.ends = ends.filter(function (e) { return !e || e > now; });
+    if (!T.lines.length) T.lines = [DASH];
+    T.storm = active.length > 0;
+    A.active = active; A.dropped = true; S.alerts = shown;
+    renderTicker(P); renderSpecial(P); renderWarnings(P);
+  }
+  var SILENT = { station: 'station not heard', outdoor: 'outdoor sensors not heard', temperature: 'no outdoor temperature', saving: 'Almanac cannot save readings' };
+  function silentText(P) {
+    var t = P.stale.since;
+    return SILENT[P.stale.why] + (t ? ' since ' + clock(t) + (P.now - t > 86400 ? ' ' + monthDay(t) : '') : ' yet');
+  }
   function renderUpdated() {
-    var P = state.page; if (!P) return;
-    var st = P.stale, e = $('h-upd');
+    var P = state.page, e = $('h-upd');
+    if (!P) {
+      if (state.fail === 'signin') e.innerHTML = '<a href="" data-signin="1">Sign in again</a>';
+      else if (state.fail) e.textContent = 'Almanac is not answering';
+      return;
+    }
+    var st = P.stale, old = isOld(), icon = '<span class="mdi mdi-alert-circle-outline"></span> ';
+    document.body.classList.toggle('old', old);
     document.body.classList.toggle('stale', !!st.stale);
-    if (st.stale) {
-      e.className = 'u stale';
-      e.innerHTML = '<span class="mdi mdi-alert-circle-outline"></span> ' + (st.last_ok_ts ? 'station not heard since ' + clock(st.last_ok_ts) + (P.now - st.last_ok_ts > 86400 ? ' ' + monthDay(st.last_ok_ts) : '') : 'station not heard yet');
-    } else {
+    dropEnded();
+    if (old) { e.className = 'u stale'; e.innerHTML = icon + oldText(); }
+    else if (st.why) { e.className = 'u stale'; e.innerHTML = icon + silentText(P); }
+    else {
       var age = (st.age_s || 0) + Math.round((Date.now() - state.fetchedAt) / 1000);
       e.className = 'u';
       e.textContent = 'updated ' + (age < 90 ? age + ' s' : Math.round(age / 60) + ' min') + ' ago';
     }
+    var line = $('sp-old');  // the same line on the storm display, above the banner
+    if (!line && old) {
+      line = document.createElement('div'); line.id = 'sp-old'; line.className = 'fcnote';
+      $('special').insertBefore(line, $('sp-banner'));
+    }
+    if (line) { line.hidden = !old; line.innerHTML = old ? icon + oldText() : ''; }
   }
 
-  function get(url) { return fetch(url, { cache: 'no-store' }).then(function (r) { if (!r.ok) throw new Error(url + ' ' + r.status); return r.json(); }); }
+  function get(url) {
+    var ac = new AbortController(), timer = setTimeout(function () { ac.abort(); }, LIMIT_MS);
+    return fetch(url, { cache: 'no-store', signal: ac.signal }).then(function (r) {
+      if (!r.ok) { var err = new Error(url + ' ' + r.status); err.status = r.status; throw err; }
+      return r.json();
+    }).then(function (v) { clearTimeout(timer); return v; }, function (err) { clearTimeout(timer); throw err; });
+  }
 
+  function chartNote(text) {
+    var e = $('c-note'), svg = $('tchart');
+    svg.classList.toggle('oldfc', !!text);
+    if (!e && text) { e = document.createElement('div'); e.id = 'c-note'; e.className = 'fcnote'; svg.parentNode.insertBefore(e, svg); }
+    if (e) { e.hidden = !text; e.textContent = text; }
+  }
+  // a chart request that fails marks the chart only: the rest of the page came by itself
   function loadChart() {
     var r = state.range;
-    return get('/api/v1/page/chart?range=' + r).then(function (Ch) { if (Ch.range === state.range) renderChart(Ch); });
+    return get('/api/v1/page/chart?range=' + r).then(function (Ch) {
+      if (Ch.range !== state.range) return;
+      state.chart = Ch; renderChart(Ch); chartNote('');
+    }).catch(function (err) {
+      if (r !== state.range) return;
+      if (state.chart && state.chart.range === r) chartNote('chart from ' + dayClock(state.chart.end));
+      else { $('tchart').innerHTML = ''; chartNote('chart did not load'); }
+      console.warn(err);
+    });
   }
 
   function load() {
+    var ask = ++state.asks;
+    state.askedAt = Date.now();
     loadStrikes();
     return get('/api/v1/page' + (TEST ? '?storm=test' : '')).then(function (P) {
+      if (ask !== state.asks) return;
       TZ = P.tz || TZ;
-      state.page = P; state.fetchedAt = Date.now();
+      state.page = P; state.fetchedAt = Date.now(); state.fail = null;
       renderOnce(P); renderBand(P); renderRose(P.wind, P.current); renderRain(P.rain); renderPast(P.past); renderLightning(P); renderForecast(P); renderSpecial(P);
       setHTML('c-sunl', 'sunlight now ' + (has(P.current.solar_radiation) ? Math.round(P.current.solar_radiation) + ' W/m²' : DASH));
       renderUpdated();
-      return loadChart();
+      loadChart();
     }).catch(function (err) {
-      if (state.page) { state.page.stale.stale = true; renderUpdated(); }
-      else { setHTML('h-upd', 'Almanac is not answering'); }
-      if (window.console) console.warn(err);
+      if (ask !== state.asks) return;
+      state.fail = err.status === 401 ? 'signin' : 'down';
+      renderUpdated();
+      console.warn(err);
     });
+  }
+  // back from sleep, or shown again: old numbers grey at once, then a fresh request
+  function wake() {
+    if (document.visibilityState === 'hidden') return;
+    renderUpdated();
+    if (Date.now() - state.askedAt > (state.fail ? 5000 : 60000)) load();
   }
 
   $('ranges').addEventListener('click', function (ev) {
     var b = ev.target.closest('button[data-r]'); if (!b) return;
     state.range = b.getAttribute('data-r');
     Array.prototype.forEach.call(this.querySelectorAll('button'), function (x) { x.classList.toggle('on', x === b); });
-    loadChart().catch(function (e) { console.warn(e); });
+    loadChart();
   });
   $('w-area').parentNode.addEventListener('click', function (ev) {
     var b = ev.target.closest('[data-alert]'); if (b) showAlert(+b.getAttribute('data-alert'));
     if (ev.target.closest('[data-sp-open]')) spReopen();
   });
   $('ticker').addEventListener('click', function () { if (state.page && state.page.alerts.active.length) showAlert(0); });
+  document.addEventListener('click', function (ev) {  // a reload lets a sign-in in front of the app start again
+    if (ev.target.closest('[data-signin]')) { ev.preventDefault(); location.reload(); }
+  });
+  // tapping a reading opens its own history (the innermost one: the pressure line inside the air box)
+  function openReading(ev) {
+    var e = ev.target.closest('[data-read]');
+    if (!e || ev.target.closest('a,button') || (ev.type === 'keydown' && ev.key !== 'Enter')) return;
+    location.href = '/past#readings/' + e.getAttribute('data-read');
+  }
+  document.addEventListener('click', openReading);
+  document.addEventListener('keydown', openReading);
+  document.addEventListener('visibilitychange', wake);
+  ['pageshow', 'online', 'focus'].forEach(function (t) { window.addEventListener(t, wake); });
   load();
   setInterval(load, 60000);
   setInterval(renderUpdated, 5000);

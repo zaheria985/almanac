@@ -1,6 +1,6 @@
 """Layer 2 (5-minute archive records) and layer 3 (daily summaries), built from the raw layer.
 
-Time weighting (the decision notes): each reading stands for the time from itself to the next
+Time weighting: each reading stands for the time from itself to the next
 reading, capped at ``max_span`` seconds, and belongs wholly to the 5-minute interval it falls
 in. The last reading before a gap stands for one normal poll interval. So a gap stays a gap:
 nothing is carried across it or filled in, and an interval with no readings has no row.
@@ -24,10 +24,22 @@ from sqlalchemy.engine import Connection
 
 from .config import Settings
 from .db import get_state, set_state
-from .fields import AVERAGED, DAILY_OBS, MAXIMUM, MINIMUM, SUMMED
+from .fields import (
+    ADDED_LATER,
+    AVERAGED,
+    CATCHUP,
+    DAILY_OBS,
+    EXTRA_TEMPS,
+    MAXIMUM,
+    MINIMUM,
+    SUMMED,
+    VOLTAGES,
+)
+from .gateway import parse_livedata
 from .models import archive, daily_summary, import_hourly, raw_reading
+from .qc import merged_limits
 
-INTERVAL = 300  # seconds; one archive record per 5 minutes (the design notes)
+INTERVAL = 300  # seconds; one archive record per 5 minutes
 
 
 def time_weights(times: Sequence[int], next_ts: int | None, nominal: int, cap: int) -> list[float]:
@@ -75,6 +87,11 @@ def vector_mean_from_sums(xsum: float, ysum: float) -> float | None:
     return round(math.degrees(math.atan2(xsum, ysum)) % 360.0, 1)
 
 
+def _value(values: dict[str, Any], name: str) -> Any:
+    v = values.get(name)
+    return None if v == 0 and name in VOLTAGES else v
+
+
 def aggregate(
     readings: Sequence[tuple[int, dict[str, Any]]], next_ts: int | None, nominal: int, cap: int
 ) -> dict[str, Any]:
@@ -83,7 +100,7 @@ def aggregate(
     weights = time_weights(times, next_ts, nominal, cap)
     row: dict[str, Any] = {"readings": len(readings), "coverage_s": sum(weights)}
     for name in AVERAGED:
-        mean = weighted_mean([v.get(name) for _, v in readings], weights)
+        mean = weighted_mean([_value(v, name) for _, v in readings], weights)
         row[name] = None if mean is None else round(mean, 3)
     for name in MAXIMUM:
         present = [v[name] for _, v in readings if v.get(name) is not None]
@@ -172,8 +189,11 @@ def build_archive(conn: Connection, settings: Settings, now: int) -> list[int]:
     return built
 
 
-def rebuild_daily(conn: Connection, day: str, zone: ZoneInfo) -> None:
-    """Replace the daily summary rows of one local day from layers 1 and 2."""
+def rebuild_daily(
+    conn: Connection, day: str, zone: ZoneInfo, only: Sequence[str] | None = None
+) -> None:
+    """Replace the daily summary rows of one local day from layers 1 and 2 (``only``: just the
+    rows of these values, the others are not touched)."""
     start, end = day_bounds(day, zone)
     arch = (
         conn.execute(select(archive).where(archive.c.ts >= start, archive.c.ts < end))
@@ -197,19 +217,20 @@ def rebuild_daily(conn: Connection, day: str, zone: ZoneInfo) -> None:
         .mappings()
         .all()
     )
-    conn.execute(delete(daily_summary).where(daily_summary.c.day == day))
+    old = delete(daily_summary).where(daily_summary.c.day == day)
+    conn.execute(old if only is None else old.where(daily_summary.c.obs.in_(only)))
     if not arch:
         return
     sources = {r["source"] for r in arch}
     source = sources.pop() if len(sources) == 1 else "mixed"
 
     out = []
-    for obs in DAILY_OBS:
+    for obs in DAILY_OBS if only is None else only:
         lows: list[tuple[float, int]] = []
         highs: list[tuple[float, int]] = []
         if obs not in SUMMED:
             for t, v in raws:
-                if v.get(obs) is not None:
+                if _value(v, obs) is not None:
                     lows.append((v[obs], t))
                     highs.append((v[obs], t))
             for r in imported:
@@ -248,8 +269,82 @@ def rebuild_daily(conn: Connection, day: str, zone: ZoneInfo) -> None:
             at_peak = next((v for t, v in raws if t == high[1]), None)
             row["max_dir"] = None if at_peak is None else at_peak.get("wind_dir")
         out.append(row)
+    for obs in CATCHUP if only is None else ():
+        found = [(v[obs], t) for t, v in raws if v.get(obs)]
+        if found:
+            most, when = max(found)
+            blank = dict.fromkeys(c.name for c in daily_summary.columns)
+            total = round(sum(v for v, _ in found), 4)
+            out.append(
+                {**blank, "day": day, "obs": obs, "source": source, "count": len(found)}
+                | {"max": most, "max_ts": when, "sum": total}
+            )
     if out:
         conn.execute(daily_summary.insert(), out)
+
+
+def backfill(conn: Connection, settings: Settings) -> str | None:
+    """Fill the values in ADDED_LATER into one day of the archive written before it had them, and
+    into that day's summaries; channels 2 and 3 are first read out of the gateway's stored answers.
+    Returns the day done, or None when nothing is left. One day a call, so that a restart carries
+    on where it stopped. No other value is touched."""
+    at: int | None = get_state(conn, "added_later_filled_to")
+    if at == -1:
+        return None
+    row = conn.execute(
+        select(func.min(archive.c.ts), func.max(archive.c.ts)).where(
+            archive.c.source == "station", archive.c.ts >= (at or 0)
+        )
+    ).one()
+    if row[0] is None:
+        set_state(conn, "added_later_filled_to", -1)
+        return None
+    day = local_day(int(row[0]), settings.zone)
+    start, end = day_bounds(day, settings.zone)
+    limits = merged_limits(settings.qc_limits)
+    readings: dict[int, list[tuple[int, dict[str, Any]]]] = {}
+    for r in conn.execute(
+        select(raw_reading)
+        .where(raw_reading.c.ts >= start, raw_reading.c.ts < end)
+        .order_by(raw_reading.c.ts)
+    ).all():
+        values = json.loads(r.checked)
+        found = {
+            n: v
+            for n, v in parse_livedata(json.loads(r.payload)).values.items()
+            if n in EXTRA_TEMPS and n not in values
+        }
+        if found:
+            for n, v in found.items():
+                if v is not None and not limits[n]["min"] <= v <= limits[n]["max"]:
+                    found[n] = None
+            values |= found
+            conn.execute(
+                raw_reading.update()
+                .where(raw_reading.c.id == r.id)
+                .values(checked=json.dumps(values, separators=(",", ":")))
+            )
+        readings.setdefault(int(r.ts) - int(r.ts) % INTERVAL, []).append((int(r.ts), values))
+    cap = int(settings.poll_interval * 2.5)  # as in build_archive
+    for ts in (
+        conn.execute(
+            select(archive.c.ts).where(
+                archive.c.ts >= start, archive.c.ts < end, archive.c.source == "station"
+            )
+        )
+        .scalars()
+        .all()
+    ):
+        if ts in readings:
+            made = aggregate(
+                readings[ts], _first_ts_from(conn, ts + INTERVAL), settings.poll_interval, cap
+            )
+            conn.execute(
+                archive.update().where(archive.c.ts == ts).values({n: made[n] for n in ADDED_LATER})
+            )
+    rebuild_daily(conn, day, settings.zone, only=ADDED_LATER)
+    set_state(conn, "added_later_filled_to", -1 if int(row[1]) < end else end)
+    return day
 
 
 def station_start_day(conn: Connection, settings: Settings) -> date | None:

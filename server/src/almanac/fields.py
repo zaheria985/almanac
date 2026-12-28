@@ -1,10 +1,10 @@
 """The names Almanac uses for every value, and their storage units (US units throughout,
-the design notes, Data: "°F, mph, inches, inHg"). Conversion to other units happens only at
-display. Vapour pressure deficit stays in kPa (no one reads it in inHg; the decision notes).
+°F, mph, inches, inHg). Conversion to other units happens only at
+display. Vapour pressure deficit stays in kPa (no one reads it in inHg).
 
-Kinds (the design notes, Scope, rule 1): "measured" by the station, "calculated" by Almanac from
+Kinds: "measured" by the station, "calculated" by Almanac from
 station readings, or "gateway" (a figure the gateway works out itself, kept beside ours for the
-shadow comparison).
+comparison).
 """
 
 from typing import Literal
@@ -35,6 +35,7 @@ FIELDS: dict[str, tuple[str, Kind, str]] = {
     "in_humidity": ("%", "measured", "indoor humidity at the gateway"),
     "rain_rate": ("in/h", "measured", "piezo rain rate (WH90)"),
     "rain": ("in", "calculated", "rain since the previous reading, from the counter"),
+    "rain_catchup": ("in", "calculated", "the part of rain that fell unseen, during a gap"),
     "rain_total": ("in", "measured", "the gateway's cumulative piezo rain counter"),
     "rain_event": ("in", "gateway", "the gateway's rain event total"),
     "rain_hour": ("in", "gateway", "the gateway's rain in the last hour"),
@@ -45,6 +46,7 @@ FIELDS: dict[str, tuple[str, Kind, str]] = {
     "rain_year": ("in", "gateway", "the gateway's rain this year"),
     "bucket_rain_rate": ("in/h", "measured", "tipping-bucket rain rate (WH40)"),
     "bucket_rain": ("in", "calculated", "bucket rain since the previous reading, from its counter"),
+    "bucket_rain_catchup": ("in", "calculated", "the part of bucket_rain that fell in a gap"),
     "bucket_rain_total": ("in", "measured", "the gateway's cumulative tipping-bucket counter"),
     "bucket_rain_event": ("in", "gateway", "the gateway's bucket rain event total"),
     "bucket_rain_hour": ("in", "gateway", "the gateway's bucket rain in the last hour"),
@@ -64,12 +66,20 @@ FIELDS: dict[str, tuple[str, Kind, str]] = {
     "gw_dewpoint": ("°F", "gateway", "the gateway's own dew point"),
     "gw_wind_chill": ("°F", "gateway", "the gateway's own wind chill (only when it sends one)"),
     "extra_temp1": ("°F", "measured", "channel 1 extra temperature sensor (not outdoor)"),
+    "extra_temp2": ("°F", "measured", "channel 2 extra temperature sensor (not outdoor)"),
+    "extra_temp3": ("°F", "measured", "channel 3 extra temperature sensor (not outdoor)"),
     "wh90_voltage": ("V", "measured", "WH90 battery voltage"),
     "wh90_cap_voltage": ("V", "measured", "WH90 super-capacitor voltage"),
     "wn38_voltage": ("V", "measured", "WN38 globe sensor battery voltage"),
 }
 
-# Values averaged over time in the 5-minute archive (the design notes, Data, three layers).
+EXTRA_TEMPS = ("extra_temp1", "extra_temp2", "extra_temp3")
+# Exactly 0 V is a gateway glitch, not a battery reading: kept in the reading, left out above it.
+VOLTAGES = ("wh90_voltage", "wh90_cap_voltage", "wn38_voltage", "bucket_voltage")
+# Values the archive did not keep at first; archive.backfill fills them in for the time before.
+ADDED_LATER = (*EXTRA_TEMPS, *VOLTAGES, "bucket_battery", "lightning_battery")
+
+# Values averaged over time in the 5-minute archive.
 AVERAGED = (
     "out_temp",
     "out_humidity",
@@ -89,6 +99,7 @@ AVERAGED = (
     "in_humidity",
     "gw_feels_like",
     "gw_dewpoint",
+    *ADDED_LATER,
 )
 # Values kept as the highest in the interval. lightning_count is a running day counter, so its
 # highest is the count so far.
@@ -97,6 +108,9 @@ MAXIMUM = ("wind_gust", "rain_rate", "bucket_rain_rate", "lightning_count")
 MINIMUM = ("lightning_distance",)
 # Values summed over the interval.
 SUMMED = ("rain", "bucket_rain")
+# Rain counted at the first reading after a gap: part of the sums above, not on top of them. On the
+# reading, and as a daily summary row (only on days that have any); no archive column.
+CATCHUP = ("rain_catchup", "bucket_rain_catchup")
 # Every value column of the archive table; wind_dir is the speed-weighted vector mean, and
 # wind_x / wind_y are its time-weighted vector components (mph), kept so daily summaries can
 # build their own vector mean.

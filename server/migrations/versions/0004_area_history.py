@@ -26,6 +26,7 @@ def upgrade() -> None:
         sa.Column('flags', sa.Text(), server_default='{}', nullable=False),
         sa.Column('fetched_ts', sa.Integer(), nullable=False),
         sa.PrimaryKeyConstraint('station', 'day'),
+        if_not_exists=True,
     )
 
 

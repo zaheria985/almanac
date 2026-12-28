@@ -1,5 +1,4 @@
-/* Almanac weather page. Copied from the approved mockup v9, then the
-   additions for live data at the end. */
+/* Almanac weather page: the layout, then the additions for live data. */
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{background:#151516;color:#e8e8e8;font-family:Roboto,"Segoe UI",Arial,sans-serif}
 body{padding:8px;overflow-x:hidden}
@@ -103,8 +102,8 @@ a.pill.go:hover{background:rgba(255,255,255,.12)}
 .tile .v{font-size:26px;font-weight:700;line-height:1.2;margin-top:4px;white-space:nowrap}
 .tile .l{font-size:15px;color:#b4b9bf;line-height:1.15}
 .band{display:grid;gap:22px;align-items:center}
-.p4{display:grid;grid-template-columns:1fr 1fr;grid-auto-rows:1fr;gap:10px}
-.sr{display:flex;gap:14px;margin-top:6px}
+.p4{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:1fr;gap:10px}
+.sr{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:6px}
 .sr>div{display:flex;align-items:center;gap:6px}
 .sr .mdi{font-size:26px;color:#f5b335}
 .sr .tt{font-size:22px;font-weight:800;color:#fff;line-height:1.05;white-space:nowrap}
@@ -116,7 +115,7 @@ a.pill.go:hover{background:rgba(255,255,255,.12)}
 .tp .vals{display:flex;align-items:baseline;gap:14px;margin-top:6px;flex-wrap:wrap}
 .tp .bv{font-size:26px;font-weight:700;color:#fff;white-space:nowrap}
 .tp .bv small{font-size:15px;font-weight:500;color:#b4b9bf}
-.tp .sv{font-size:16px;color:#b4b9bf;white-space:nowrap}.tp .sv b{color:#fff;font-weight:700}
+.tp .sv{font-size:16px;color:#b4b9bf}.tp .sv b{color:#fff;font-weight:700}
 .wind{color:#2dd4bf}.air{color:#60a5fa}.sun{color:#f5b335}.rain{color:#7DD3FC}
 .tp.wind{background:rgba(45,212,191,.08);border-color:rgba(45,212,191,.35)}
 .tp.air{background:rgba(96,165,250,.08);border-color:rgba(96,165,250,.35)}
@@ -128,7 +127,6 @@ a.pill.go:hover{background:rgba(255,255,255,.12)}
  #band>*{min-width:0}
  .p4{grid-template-columns:repeat(2,minmax(0,1fr))}
  .tp{min-width:0;padding:8px 10px}
- .tp .sv{white-space:normal}
  .tp .vals{gap:8px}
 }
 @media (max-width:767px){
@@ -168,7 +166,8 @@ a.pill.go:hover{background:rgba(255,255,255,.12)}
 .big .c{min-height:6px}
 .big .u{font-size:15px;color:#7a7f87;margin-top:6px}
 .big .u.stale{color:#FCD34D}
-body.stale .live{opacity:.4;filter:grayscale(1)}
+body.stale .live,body.old .live{opacity:.4;filter:grayscale(1)}
+.big .u a,#sp-old a{color:inherit;text-decoration:underline;text-underline-offset:3px}
 .radar iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
 .radar .rl{z-index:2}
 a.card.stream{text-decoration:none;color:inherit}
@@ -176,6 +175,7 @@ a.card.stream{text-decoration:none;color:inherit}
 button.chip{color:inherit}
 .pill.off{opacity:.45;cursor:default}
 .foot{text-align:center;font-size:15px;color:#7a7f87;padding:14px 0 6px}
+.foot a{color:inherit;text-decoration:underline;text-underline-offset:3px}
 .dash{color:#9aa0a6}
 @media (max-width:1199px){.wbox .quiet{flex-basis:100%;text-align:left}}
 /* ---- forecast step ---- */
@@ -189,13 +189,21 @@ button.chip{color:inherit}
 .fcnote{font-size:15px;color:#FCD34D;padding:2px 6px 6px;text-align:center}
 .fcnote.gone{color:#9aa0a6}
 .oldfc{opacity:.55;filter:grayscale(.6)}
+/* the page could not refresh: everything that can go out of date takes the old-forecast grey */
+body.old :is(#ticker .track,#h-cond,.warnrow .wbox,#alert-text,#tonight,#hourly,#daily,#aq,#moon,#w-run,#c-sunl,#sp-ticker .track,#sp-banner,#sp-full,#sp-yard,#sp-six,.sp-lines){opacity:.55;filter:grayscale(.6)}
+body.old :is(#tonight,#hourly,#daily,#aq,#sp-six) .oldfc{opacity:1;filter:none}
+.sp-lines{display:flex;flex-direction:column;gap:6px}
 .wbox .chip .x{white-space:normal}
 .wbox a.chip{text-decoration:none}
 @media (prefers-reduced-motion:reduce){.ticker .track.move{animation:none}}
 /* Tonight: the two coldest feels-like figures go onto two lines when one does not fit (same size) */
 .tile .v.v2{white-space:normal;text-align:center;line-height:1.15}
 .tile .v.v2>span{white-space:nowrap}
-/* ---- special (storm) display: mockup almanac-special-display-v2-desktop.png ---- */
+/* Tonight: a blanket line grows and wraps, so the grams and the garment are never cut (same size) */
+.pill.wear{height:auto;min-height:40px;padding-top:5px;padding-bottom:5px}
+.pill.wear .k{white-space:normal;min-width:0;line-height:1.25}
+.pill.wear .v{white-space:normal;text-align:right;line-height:1.25;flex:0 0 auto;max-width:62%;overflow-wrap:anywhere}
+/* ---- special (storm) display ---- */
 body.sp-on #ticker,body.sp-on #band,body.sp-on .warnrow,body.sp-on #alert-text,body.sp-on .grid,body.sp-on .foot{display:none}
 #special[hidden],#special [hidden]{display:none}
 #special .sp-ticker{background:#450a0a;border-top:3px solid #EF4444;cursor:pointer}
@@ -215,6 +223,7 @@ body.sp-on #ticker,body.sp-on #band,body.sp-on .warnrow,body.sp-on #alert-text,b
 .sp-btn{display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border-radius:10px;border:1px solid rgba(254,202,202,.55);background:rgba(0,0,0,.18);color:#fff;font:inherit;font-size:1rem;font-weight:700;cursor:pointer;white-space:nowrap}
 .sp-btn .mdi{font-size:20px}
 .banner .also{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.banner .also .sp-btn{white-space:normal;text-align:left}
 .sp-full{margin-bottom:8px}
 .sp-full .hd{font-size:16px;font-weight:700;padding:2px 4px 6px}
 .sp-full .tx{font-size:15px;white-space:pre-wrap;padding:0 4px 8px;line-height:1.4}
@@ -246,8 +255,6 @@ body.sp-on #ticker,body.sp-on #band,body.sp-on .warnrow,body.sp-on #alert-text,b
 .hrow .bar i{position:absolute;left:0;top:0;bottom:0;border-radius:5px;background:#7DD3FC}
 .hrow .pc{width:44px;text-align:right;font-weight:900;color:#7DD3FC;flex:none}
 .hrow .wd{width:112px;text-align:right;color:#cfd3d8;white-space:nowrap;flex:none}
-.back{display:flex;align-items:center;justify-content:center;gap:8px;padding:12px;border-radius:12px;border:1px solid rgba(255,255,255,.18);background:transparent;color:#cfd3d8;font:inherit;font-size:1rem;font-weight:600;cursor:pointer;width:100%}
-.back .mdi{font-size:20px}
 #special .wbox.yard .chip .x{white-space:normal}
 @media (max-width:1199px){
  .agrid{grid-template-columns:minmax(0,1fr)}
@@ -295,3 +302,9 @@ body.sp-on #ticker,body.sp-on #band,body.sp-on .warnrow,body.sp-on #alert-text,b
  .pgo{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media (max-width:1199px){.radar:not(.sp-radar){height:318px}}
+/* a reading that opens its own history when tapped */
+[data-read]{cursor:pointer}
+.tile[data-read]:active,.tp[data-read]:active{background:rgba(255,255,255,.16)}
+/* the way to the past pages, under the big temperature */
+a.pill.pasttop{display:inline-flex;margin-top:12px;padding:0 14px;font-size:16px;font-weight:700;color:#e8e8e8;border:1px solid rgba(125,211,252,.45)}
+.pasttop .mdi{font-size:20px;color:#7DD3FC}

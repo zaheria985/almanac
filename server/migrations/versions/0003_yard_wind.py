@@ -7,6 +7,8 @@ Create Date: 2026-12-17
 from alembic import op
 import sqlalchemy as sa
 
+from almanac.migrate import new_columns
+
 
 revision = '0003'
 down_revision = '0002'
@@ -16,9 +18,8 @@ depends_on = None
 
 def upgrade() -> None:
     with op.batch_alter_table('night_score') as batch:
-        batch.add_column(sa.Column('feels_area', sa.Float(), nullable=True))
-        batch.add_column(sa.Column('feels_yard', sa.Float(), nullable=True))
-        batch.add_column(sa.Column('wind_ratio', sa.Float(), nullable=True))
+        for name in new_columns(op.get_bind(), 'night_score', ('feels_area', 'feels_yard', 'wind_ratio')):
+            batch.add_column(sa.Column(name, sa.Float(), nullable=True))
 
 
 def downgrade() -> None:

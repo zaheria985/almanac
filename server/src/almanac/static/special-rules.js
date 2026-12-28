@@ -28,7 +28,12 @@
     return out;
   }
 
-  var api = { decide: decide, dismiss: dismiss };
+  // the alerts still in force at ``now`` (epoch seconds); one without an end time stays
+  function inForce(alerts, now) {
+    return alerts.filter(function (a) { return !a.ends || a.ends > now; });
+  }
+
+  var api = { decide: decide, dismiss: dismiss, inForce: inForce };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.SpecialRules = api;
 })(this);

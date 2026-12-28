@@ -1,11 +1,17 @@
-"""Yard wind ratio and the two coldest feels-like figures (the decision notes, Yard wind)."""
+"""Yard wind ratio and the two coldest feels-like figures."""
 
 import json
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+from typing import Any
 
-from almanac import predict
+import pytest
+
+from almanac import db, predict
 from almanac.db import write_conn
 from almanac.models import archive, forecast_fetch, night_score
+from almanac.page import page_data
 
 from .test_forecast import hour, local, settings
 
@@ -58,18 +64,49 @@ def test_both_numbers_until_known() -> None:
     assert so_far["yard_wind"]["wind"] == 3.0
 
 
-def test_known_ratio_drives_the_blankets_and_is_scored() -> None:
+def test_known_ratio_still_shows_both_answers_and_gives_the_heavier() -> None:
+    """A known ratio never decides alone: calm nights learn a low ratio."""
     s = settings()
     evening, hours, now = _night(10.0)
     yw = {"ratio": 0.2, "known": True, "nights": 14, "paired_hours": 80}
     p = predict.predict_night(evening, hours, {}, [], s, now, yard_wind=yw)
-    assert p is not None and p["coldest_feels"] == p["feels_yard"] == 38.0
-    assert [g["garment"] for g in p["blankets"]] == ["no blankets", "no blankets"]
+    assert p is not None and p["feels_yard"] == 38.0 and p["feels_area"] < 35
+    assert [g["garment"] for g in p["blankets_yard"]] == ["no blankets", "no blankets"]
+    assert [g["garment"] for g in p["blankets_area"]] == ["200 g", "sheet"]
+    assert p["blankets"] == p["blankets_area"] and p["blankets_differ"]
+    assert p["coldest_feels"] == p["feels_area"] and p["blanket_basis"] < 35
+    # the yard wind measured stronger than the forecast: then its answer is the heavier one
+    calm = [{**h, "wind": 2.0} for h in hours]
+    gusty = predict.predict_night(evening, calm, {}, [], s, now, yard_wind={"measured_wind": 12.0})
+    assert gusty is not None and gusty["blankets"] == gusty["blankets_yard"]
+    assert gusty["blankets"] != gusty["blankets_area"]
+    assert gusty["coldest_feels"] == gusty["feels_yard"] < 35
     with write_conn() as conn:
         predict.record_prediction(conn, p, hours, now)
         row = conn.execute(night_score.select()).mappings().one()
     assert row["wind_ratio"] == 0.2 and row["feels_yard"] == 38.0
-    assert row["feels_area"] == p["feels_area"] and row["feels_pred"] == 38.0
+    assert row["feels_area"] == p["feels_area"] and row["feels_pred"] == p["feels_area"]
+
+
+def test_first_request_after_midnight_stores_the_ratio(monkeypatch: pytest.MonkeyPatch) -> None:
+    s = settings()
+    worked: list[int] = []
+
+    def slow_pairs(conn: Any, now: int, s: Any) -> list[tuple[str, float, float]]:
+        worked.append(now)
+        time.sleep(0.2)
+        return pairs(14, 4, 3.0, 10.0)
+
+    monkeypatch.setattr(predict, "wind_pairs", slow_pairs)
+    now = local(2020, 12, 14, 0, 1)
+    with ThreadPoolExecutor(5) as pool:  # five pages at the same moment
+        pages = list(pool.map(lambda _: page_data(s, now), range(5)))
+    assert len(worked) == 1
+    assert {p["tonight"]["yard_wind"]["ratio"] for p in pages} == {0.3}
+    page_data(s, now + 60)
+    assert len(worked) == 1
+    page_data(s, now + 86400)  # worked out anew the next day
+    assert len(worked) == 2
 
 
 def test_pairs_come_from_the_forecast_and_station_archives() -> None:
@@ -88,3 +125,19 @@ def test_pairs_come_from_the_forecast_and_station_archives() -> None:
                     coverage_s=300.0, wind_speed=2.0 + (k % 2)))  # fmt: skip
         got = predict.wind_pairs(conn, local(2020, 12, 14, 9), s)
     assert got == [("2020-12-13", 2.5, 10.0)]
+
+
+def test_first_requests_together_share_one_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+    made: list[Any] = []
+    make = db.make_engine
+
+    def slow_make() -> Any:
+        time.sleep(0.1)
+        made.append(make())
+        return made[-1]
+
+    monkeypatch.setattr(db, "make_engine", slow_make)
+    db.set_engine(None)
+    with ThreadPoolExecutor(5) as pool:
+        got = list(pool.map(lambda _: db.get_engine(), range(5)))
+    assert len(made) == 1 and all(e is made[0] for e in got)

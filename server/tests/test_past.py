@@ -208,3 +208,177 @@ def test_sensor_list_and_a_zero_volt_glitch() -> None:
     assert bucket["code"] == "5" and strikes["code"] == "4" and strikes["heard"] == now - 600
     with read_conn() as conn:
         assert conn.execute(select(func.count()).select_from(raw_reading)).scalar() == 3
+
+
+def test_rain_check_picks_rainy_days_and_sums_the_difference() -> None:
+    days = {f"2020-12-{d:02d}": (0.20, 0.25) for d in range(1, 8)}
+    days["2020-12-08"] = (0.05, 0.09)  # under 0.10 on both gauges: left out
+    days["2020-12-09"] = (0.12, 0.0)  # either gauge counts; no bucket rain gives no percentage
+    rows = past.rain_check_rows(days)
+    assert [r["day"] for r in rows][:2] == ["2020-12-09", "2020-12-07"]  # newest first
+    assert len(rows) == 8 and rows[0]["pct"] is None
+    assert rows[1]["diff"] == -0.05 and rows[1]["pct"] == -20
+    few = past.rain_check_summary(rows[:4])
+    assert few == {"days": 4, "pct": None, "matches": False}  # too few days for an average
+    # (1.52 - 1.75) / 1.75 = -13.1 %
+    assert past.rain_check_summary(rows) == {"days": 8, "pct": -13, "matches": False}
+    near = past.rain_check_rows({f"2020-10-{d:02d}": (1.01, 1.0) for d in range(1, 32)})
+    assert len(near) == 30 and near[-1]["day"] == "2020-10-02"  # the last 30 only
+    assert past.rain_check_summary(near)["matches"] is True  # within 2 %
+
+
+def test_rain_check_leaves_out_days_a_gauge_was_silent_in_the_rain() -> None:
+    settings = config.get_settings()
+    zone = settings.zone
+    day1 = int(datetime(2020, 12, 13, 0, 0, tzinfo=zone).timestamp())
+    rows = [
+        (day1 + 3600, 0.30, None),  # before the bucket's first reading: not counted
+        (day1 + 7200, 0.10, 0.12),
+        (day1 + 86400 + 3600, 0.08, 0.10),
+        (day1 + 86400 + 3900, 0.01, None),  # silent for 5 minutes only: made up at once
+        (day1 + 86400 + 4200, 0.0, 0.01),
+        (day1 + 86400 + 23 * 3600 + 3300, 0.01, 0.02),  # 23:55 local: still 14 Dec
+        (day1 + 2 * 86400 + 3600, 0.20, 0.22),
+        (day1 + 2 * 86400 + 84000, 0.30, None),  # silent in the rain from 11:20 pm
+        (day1 + 3 * 86400 + 3600, 0.0, None),
+        (day1 + 3 * 86400 + 7200, 0.0, 0.33),  # back on 16 Dec, with the rain of 15 Dec
+    ]
+    with write_conn() as conn:
+        assert past.rain_check(conn, zone, day1)["since"] is None
+        for ts, p, b in rows:
+            conn.execute(
+                past.archive.insert().values(
+                    ts=ts,
+                    interval_s=300,
+                    source="station",
+                    readings=5,
+                    coverage_s=300.0,
+                    rain=p,
+                    bucket_rain=b,
+                )
+            )
+    with read_conn() as conn:
+        rc = past.rain_check(conn, zone, day1 + 4 * 86400)
+    assert rc["since"] == "2020-12-13"
+    assert [(r["day"], r["piezo"], r["bucket"]) for r in rc["rows"]] == [
+        ("2020-12-14", 0.10, 0.13),
+        ("2020-12-13", 0.10, 0.12),
+    ]
+    assert rc["left_out"] == ["2020-12-16", "2020-12-15"]
+    assert rc["summary"]["days"] == 2 and rc["summary"]["pct"] is None
+
+
+def _station_month(settings: config.Settings) -> None:
+    """Readings from 5 Dec 2020 to noon on 2 Jan 2021, one every 2 hours."""
+    first = datetime(2020, 12, 5, 12, tzinfo=settings.zone)
+    with write_conn() as conn:
+        for i in range(28 * 12 + 1):
+            ts = int(first.timestamp()) + i * 7200
+            store_reading(conn, payload(temp=45.0 + i % 3), ts, settings)  # changing: never "stuck"
+        archive.build_archive(conn, settings, int(first.timestamp()) + 29 * 86400)
+
+
+def test_december_stays_on_the_past_pages_in_january() -> None:
+    settings = config.get_settings()
+    put(PRIMARY, [(f"2020-{m:02d}-10", 80.0, 40.0, 0.0) for m in range(1, 12)])
+    _station_month(settings)
+    now = int(datetime(2021, 1, 2, 12, 30, tzinfo=settings.zone).timestamp())
+    st = past.calendar(settings, now)["station"]
+    drawn = {y["year"]: sum(v is not None for v in y["high"]) for y in st["years"]}
+    assert drawn == {2020: 27, 2021: 2} and sum(drawn.values()) == st["days"]
+    assert st["year"] == 2021 and st["high"] == st["years"][-1]["high"]
+    # the start line is drawn only on the start day itself
+    assert past.trends(settings, "ytd", now=now)["station_starts"] is None
+    assert past.trends(settings, "30d", now=now)["station_starts"] == "2020-12-05"
+    gdd = past.normals_view(settings, now=now)["seasons"]["gdd"]
+    assert gdd["area_until"] is None and gdd["area"] == 0
+    dec = int(datetime(2020, 12, 20, 12, tzinfo=settings.zone).timestamp())
+    assert past.normals_view(settings, now=dec)["seasons"]["gdd"]["area_until"] == "2020-12-04"
+
+
+def test_every_past_tab_works_on_29_february() -> None:
+    settings = config.get_settings()
+    put(PRIMARY, [("2023-02-28", 50.0, 30.0, 0.0), ("2024-02-29", 60.0, 40.0, 0.2)])
+    now = int(datetime(2028, 2, 29, 12, tzinfo=settings.zone).timestamp())
+    five = past.trends(settings, "5y", now=now)
+    assert five["start"] == "2023-02-28" and five["days"][-1]["day"] == "2028-02-29"
+    for rng in ("24h", "7d", "30d", "ytd"):
+        past.trends(settings, rng, now=now)
+    past.records(settings, now)
+    past.calendar(settings, now)
+    past.rain_years(settings, now)
+    past.normals_view(settings, now=now)
+    past.station_view(settings, now)
+    past.context(settings, now)
+    assert past.day_view(settings, date(2028, 2, 29), now)["date"] == "2028-02-29"
+
+
+def test_one_cold_night_is_one_frost_night() -> None:
+    settings = config.get_settings()
+    zone = settings.zone
+    start = int(datetime(2020, 12, 6, 12, 5, tzinfo=zone).timestamp())
+    with write_conn() as conn:
+        for i in range(0, 72 * 60, 10):  # 31 °F from 10 pm to 6 am, two nights of the three
+            hour = (12 + i // 60) % 24
+            cold = (hour >= 22 or hour < 6) and i < 48 * 60
+            temp = 31.0 if cold else 45.0
+            store_reading(conn, payload(temp=temp + i % 3 / 10), start + i * 60, settings)
+        archive.build_archive(conn, settings, start + 73 * 3600)
+    sea = past.normals_view(settings, now=start + 73 * 3600)["seasons"]["frost"]
+    assert sea["station"] == 2  # by day it was 3
+
+
+def test_old_sky_cover_is_not_used(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = config.get_settings()
+    now = int(datetime(2020, 12, 20, 12, tzinfo=settings.zone).timestamp())
+    grid_ts = now - settings.forecast_unavailable_after
+    hourly = (now, {"periods": []})
+    monkeypatch.setattr(
+        past.forecast,
+        "latest",
+        lambda _c, kind: hourly if kind == "hourly" else (grid_ts, {"sky": {"1": 5.0}}),
+    )
+    seen: list[Any] = []
+    monkeypatch.setattr(past.predict, "predict_night", lambda _e, _p, sky, *_: seen.append(sky))
+    past.context(settings, now)
+    past.context(settings, now + 1)
+    assert seen == [{"1": 5.0}] * 3 + [{}] * 3
+
+
+def test_part_days_are_marked_and_catch_up_rain_makes_no_record() -> None:
+    settings = config.get_settings()
+    start = int(datetime(2020, 12, 6, 0, 5, tzinfo=settings.zone).timestamp())
+    with write_conn() as conn:
+        for i in range(0, 72 * 60, 2):  # 6 Dec whole; 7 Dec read until 7 am only; 8 Dec whole
+            if 31 * 60 <= i < 48 * 60:
+                continue
+            rain = 0.4 if i >= 12 * 60 else 0.0
+            rain += 1.5 if i >= 48 * 60 else 0.0  # fell on the 7th, unseen
+            warm = 20.0 if 24 * 60 <= i < 48 * 60 else 0.0
+            reading = payload(temp=40.0 + warm + i % 5, counter=rain)
+            store_reading(conn, reading, start + i * 60, settings)
+        now = start + 73 * 3600
+        archive.build_archive(conn, settings, now)
+        blank = dict.fromkeys(c.name for c in past.daily_summary.columns)
+        conn.execute(  # as archive.rebuild_daily writes it for a marked reading
+            past.daily_summary.insert()
+            .prefix_with("OR REPLACE")
+            .values(
+                **{**blank, "day": "2020-12-08", "obs": "rain_catchup", "source": "station"}
+                | {"sum": 1.5, "count": 1}
+            )
+        )
+    rec = past.records(settings, now)["station"]
+    assert rec["high"]["day"] == "2020-12-07" and rec["high"]["part_day"] is True
+    assert rec["low"]["part_day"] is False
+    assert (rec["wettest"]["day"], rec["wettest"]["value"]) == ("2020-12-06", 0.4)
+    with write_conn() as conn:  # all rain so far came after a gap: no wettest day, not "0.00 in"
+        rain = past.daily_summary.c.obs == "rain"
+        conn.execute(past.daily_summary.update().where(rain).values(sum=0.0))
+    assert past.records(settings, now)["station"]["wettest"] is None
+    assert past.day_view(settings, date(2020, 12, 8), now)["station"]["rain_catchup"] == 1.5
+    for part in (
+        past.trends(settings, "30d", now=now)["part_days"],
+        past.calendar(settings, now)["station"]["part_days"],
+    ):
+        assert [p["day"] for p in part] == ["2020-12-07"] and 0.28 < part[0]["coverage"] < 0.31

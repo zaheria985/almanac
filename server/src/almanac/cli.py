@@ -9,6 +9,12 @@ area-history load [--from YYYY-MM-DD] [--to YYYY-MM-DD]
                  ALMANAC_AREA_START to today)
 area-history refresh   fetch the last ALMANAC_AREA_REFRESH_DAYS days again (recent days lag)
 area-history status    what the area history holds
+readings blank --from TIME --to TIME [--values out_temp,wind_gust] [--yes]
+                 take false readings out between two times (local, both included) and make the
+                 5-minute rows, daily rows, records and night score of those days again; without
+                 --yes it only shows what would change
+readings list    what is blanked by hand, with the id for undo
+readings undo ID [--yes]   put one blanking back exactly as it was
 """
 
 import argparse
@@ -17,12 +23,13 @@ import json
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import httpx
 
-from . import area
+from . import area, repair
 from .collector import poll_once
-from .config import get_settings
+from .config import Settings, get_settings
 from .db import read_conn, write_conn
 from .importer import import_statistics, load_file, load_map
 from .migrate import upgrade_to_head
@@ -58,6 +65,64 @@ def _area(action: str, start: date | None, end: date | None) -> int:
     return 0
 
 
+class _TrialRun(Exception):
+    """Rolls the write transaction back once the outcome is known."""
+
+
+def _when(ts: int, settings: Settings) -> str:
+    return datetime.fromtimestamp(ts, settings.zone).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _readings(args: argparse.Namespace) -> int:
+    settings = get_settings()
+    if args.action == "list":
+        with read_conn() as conn:
+            found = repair.blankings(conn)
+        for b in found:
+            print(
+                f"{b['id']}: {b['readings']} readings, {_when(b['from'], settings)} to "
+                f"{_when(b['to'], settings)}: {', '.join(b['values'])}"
+            )
+        if not found:
+            print("nothing is blanked by hand")
+        return 0
+    result: dict[str, Any] = {}
+    try:
+        with write_conn() as conn:
+            if args.action == "undo":
+                result = repair.undo(conn, settings, args.id)
+            else:
+                start, end = (
+                    int((t if t.tzinfo else t.replace(tzinfo=settings.zone)).timestamp())
+                    for t in (args.start, args.end)
+                )
+                fields = [v.strip() for v in args.values.split(",")] if args.values else None
+                result = repair.blank(conn, settings, start, end, fields)
+            if not args.yes:
+                raise _TrialRun
+    except _TrialRun:
+        pass
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    if not result["readings"]:
+        print("no readings with these values between the two times: nothing to do")
+        return 1
+    print(f"{result['readings']} readings to {'put back' if args.action == 'undo' else 'blank'}")
+    for name, (n, low, high) in result.get("values", {}).items():
+        print(f"  {name}: {n} values, {low:g} to {high:g}")
+    print("days and nights that change:" if result["changes"] else "no day or night changes")
+    for what, old, new in result["changes"]:
+        print(f"  {what}: {'-' if old is None else old} -> {'-' if new is None else new}")
+    if not args.yes:
+        print("NOTHING CHANGED YET: run it again with --yes to do it")
+    elif args.action == "blank":
+        print(f"done; to put it back: readings undo {result['id']} --yes")
+    else:
+        print("done")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="almanac")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -69,9 +134,24 @@ def main(argv: list[str] | None = None) -> int:
     ah.add_argument("action", choices=["load", "refresh", "status"])
     ah.add_argument("--from", dest="start", type=date.fromisoformat)
     ah.add_argument("--to", dest="end", type=date.fromisoformat)
+    rd = sub.add_parser("readings", help="take false readings out of the record, or back in")
+    rda = rd.add_subparsers(dest="action", required=True)
+    bl = rda.add_parser("blank", help="blank values between two times and rebuild those days")
+    bl.add_argument("--from", dest="start", type=datetime.fromisoformat, required=True)
+    bl.add_argument("--to", dest="end", type=datetime.fromisoformat, required=True)
+    bl.add_argument(
+        "--values", help="comma separated value names; default: all but the rain amounts"
+    )
+    rda.add_parser("list", help="what is blanked by hand")
+    un = rda.add_parser("undo", help="put one blanking back")
+    un.add_argument("id")
+    for p in (bl, un):
+        p.add_argument("--yes", action="store_true", help="do it; without this it only shows")
     args = parser.parse_args(argv)
 
     upgrade_to_head()
+    if args.command == "readings":
+        return _readings(args)
     if args.command == "area-history":
         return _area(args.action, args.start, args.end)
     if args.command == "import-ha":

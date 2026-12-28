@@ -24,7 +24,7 @@ services:
       retries: 3
 
   # A checked copy of the database once at start and then daily at BACKUP_AT in TZ (from .env),
-  # newest KEEP kept. Restore: see docs/operations.md, Backups.
+  # newest KEEP kept, and one a day for KEEP days. Restore: see docs/operations.md, Backups.
   backup:
     image: almanac:local
     depends_on:

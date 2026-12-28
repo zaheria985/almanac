@@ -7,6 +7,8 @@ Create Date: 2026-12-17
 from alembic import op
 import sqlalchemy as sa
 
+from almanac.migrate import new_columns
+
 
 revision = '0002'
 down_revision = '0001'
@@ -15,9 +17,10 @@ depends_on = None
 
 
 def upgrade() -> None:
-    with op.batch_alter_table('forecast_fetch') as batch:
-        batch.add_column(sa.Column('kind', sa.String(length=16), server_default='hourly', nullable=False))
-        batch.create_index('ix_forecast_fetch_kind_ts', ['kind', 'ts'], unique=False)
+    if new_columns(op.get_bind(), 'forecast_fetch', ('kind',)):
+        with op.batch_alter_table('forecast_fetch') as batch:
+            batch.add_column(sa.Column('kind', sa.String(length=16), server_default='hourly', nullable=False))
+    op.create_index('ix_forecast_fetch_kind_ts', 'forecast_fetch', ['kind', 'ts'], unique=False, if_not_exists=True)
     op.create_table('night_score',
     sa.Column('evening', sa.String(length=10), nullable=False),
     sa.Column('window_start', sa.Integer(), nullable=False),
@@ -38,7 +41,8 @@ def upgrade() -> None:
     sa.Column('actual_feels', sa.Float(), nullable=True),
     sa.Column('coverage', sa.Float(), nullable=True),
     sa.Column('scored_ts', sa.Integer(), nullable=True),
-    sa.PrimaryKeyConstraint('evening')
+    sa.PrimaryKeyConstraint('evening'),
+    if_not_exists=True
     )
 
 

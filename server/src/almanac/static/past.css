@@ -1,5 +1,5 @@
-/* Past weather (approved mockup almanac-past-weather-v1). Same scale and colours as the
-   weather page; nothing here is smaller than the mockup. */
+/* Past weather: same scale and colours as the
+   weather page. */
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{background:#151516;color:#e8e8e8;font-family:Roboto,"Segoe UI",Arial,sans-serif}
 body{padding:8px 8px 16px;overflow-x:hidden}
@@ -32,6 +32,7 @@ button{font:inherit;color:inherit;background:none;border:none;cursor:pointer}
 .g2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;align-items:start}
 .g3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;align-items:start}
 .g2>.card,.g3>.card{margin-bottom:0}
+.g3>div>.card:last-child{margin-bottom:0}
 .row{display:flex;align-items:center;gap:10px;padding:8px 4px;border-top:1px solid rgba(255,255,255,.08);font-size:1rem}
 .row.first{border-top:none}
 .row .k{width:150px;flex:none;color:#9aa0a6;display:flex;align-items:center;gap:8px}
@@ -79,6 +80,44 @@ td.k{color:#9aa0a6}
 .sel select{appearance:none;-webkit-appearance:none;background:transparent;border:none;color:#fff;font:inherit;font-weight:700;padding-right:4px;cursor:pointer;color-scheme:dark}
 .sel select option{background:#232325;color:#e8e8e8}
 .sel .q{font-weight:500}
+/* Rain check: piezo against the WH40 bucket */
+.rc .sum{font-size:1rem;color:#e8e8e8;padding:0 4px 10px}
+.rc .sum b{color:#fff;font-weight:800}
+.rc td.d{color:#cfd3d8}
+.rc td.df{white-space:normal}
+.rc td.df .nw+.nw{margin-left:8px}
+.rc tr.far td:first-child{box-shadow:inset 3px 0 0 rgba(227,200,74,.7)}
+.rc tr.far td.df{color:#e3c84a}
+/* All readings: the list of everything recorded, and one reading's own history */
+.rdg{columns:3 320px;column-gap:8px}
+.rdg .card{break-inside:avoid}
+.rdr{display:flex;align-items:center;gap:10px;min-height:48px;padding:8px 4px;border-top:1px solid rgba(255,255,255,.08);font-size:1rem}
+.rdr:first-of-type{border-top:none}
+.rdr:hover{background:rgba(255,255,255,.05)}
+.rdr .n{flex:1;min-width:0;color:#cfd3d8}
+.rdr .n small{display:block;font-size:15px;color:#9aa0a6}
+.rdold summary{min-height:44px;padding:12px 4px;cursor:pointer;color:#7DD3FC;font-weight:600}
+.rdr .v{font-weight:800;color:#fff;white-space:nowrap}
+.rdr .v small,.rdnow .v small{font-size:15px;font-weight:500;color:#9aa0a6}
+.rdr .mdi{color:#9aa0a6;font-size:20px}
+.rdback{display:flex;align-items:center;color:#7DD3FC;font-weight:600;padding:8px 8px 8px 0;flex:1}
+.rdback .mdi{font-size:22px}
+.rdnow{text-align:center;padding:0 4px 10px}
+.rdnow .t{display:block;font-size:1.15rem;font-weight:700;color:#cfd3d8}
+.rdnow .v{display:block;font-size:2rem;font-weight:800;color:#fff;margin-top:2px}
+.rdbar{display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;padding-bottom:6px}
+.rdbar .seg button{padding:10px 16px}
+.rdstep{margin:0;align-items:center}
+.rdstep .d{cursor:default;font-size:15px;white-space:nowrap}
+.rdstep .ar{align-self:stretch}
+.rdstep .ar:disabled{opacity:.25;cursor:default}
+.rdstats{display:flex;justify-content:center;gap:8px;margin-top:10px;flex-wrap:wrap}
+.rdstats>div{flex:1 1 96px;max-width:240px;background:rgba(255,255,255,.05);border-radius:10px;padding:8px 6px;text-align:center}
+.rdstats .l{font-size:15px;color:#9aa0a6}
+.rdstats .v{font-size:1.25rem;font-weight:800;color:#fff;margin:2px 0;white-space:nowrap}
+.rdmore{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:12px}
+.rdmore a{padding:10px 14px;border-radius:20px;background:rgba(255,255,255,.07);font-size:15px;font-weight:700}
+.rdmore a.on{background:rgba(125,211,252,.18);color:#7DD3FC}
 .empty{font-size:15px;color:#9aa0a6;padding:18px 8px;text-align:center}
 section{display:none}
 section.on{display:block}
@@ -87,6 +126,11 @@ section.on{display:block}
  .g2>.card,.g3>.card{margin-bottom:0}
  .row .k{width:126px}
  .rec td.k{white-space:normal}
+}
+@media (max-width:420px){
+ .rc th,.rc td{padding-left:6px;padding-right:6px}
+ .rc td.df .nw{display:block}
+ .rc td.df .nw+.nw{margin-left:0}
 }
 @media (max-width:767px){
  .hdr .tag{white-space:normal}

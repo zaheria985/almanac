@@ -9,6 +9,7 @@ import json
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from threading import Lock
 from typing import Any
 
 from sqlalchemy import create_engine, event, select
@@ -45,14 +46,18 @@ def make_engine(url: str | None = None) -> Engine:
 
 
 _engine: Engine | None = None
+_engine_lock = Lock()
 
 
 def get_engine() -> Engine:
     global _engine
-    if _engine is None:
-        get_settings().data_dir.mkdir(parents=True, exist_ok=True)
-        _engine = make_engine()
-    return _engine
+    # One engine, also when the first requests come together: two would both switch a new database
+    # to WAL, and SQLite does not wait for that ("database is locked" at once).
+    with _engine_lock:
+        if _engine is None:
+            get_settings().data_dir.mkdir(parents=True, exist_ok=True)
+            _engine = make_engine()
+        return _engine
 
 
 def set_engine(engine: Engine | None) -> None:

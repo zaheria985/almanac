@@ -1,19 +1,21 @@
-/* Past weather page (approved mockup almanac-past-weather-v1): eight tabs, each loading its own
+/* Past weather page: eight tabs, each loading its own
    read-only JSON from /api/v1/past/<tab>. Every figure is tagged YOUR STATION or AREA HISTORY;
    a missing value is a dash. No outside scripts or fonts; nothing is sent anywhere. */
 (function () {
   'use strict';
   var DEG = '°', DASH = '—', MINUS = '−', MID = ' · ', NDASH = '–';
   var TZ = 'UTC';  // replaced by the server's zone (header.tz) before anything is shown
-  var H = null; // header
-  var cache = {};
-  var state = { tab: 'today', day: null, range: '7d', calMode: 'high', month: null, mday: null };
+  var H = null, hAt = 0; // header, and when it was fetched
+  var state = { tab: 'today', day: null, range: '7d', calMode: 'high', month: null, mday: null, reading: null, rdRange: '24h', rdBack: 0 };
 
   function $(id) { return document.getElementById(id); }
   function has(v) { return v !== null && v !== undefined && !(typeof v === 'number' && isNaN(v)); }
   function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
   function num(v) { var n = Math.round(v); return (n < 0 ? MINUS + Math.abs(n) : String(n)); }
   function deg(v) { return has(v) ? num(v) + DEG : DASH; }
+  // a low; with its decimal when the whole number would be on the other side of the frost limit
+  function low(v) { return has(v) && H && v > H.frost && Math.round(v) <= H.frost ? v.toFixed(1) + DEG : deg(v); }
+  function frostWord() { return 'frost (' + num(H.frost) + DEG + ' or below)'; }
   function fx(v, d) { return has(v) ? Number(v).toFixed(d) : DASH; }
   function setHTML(id, h) { var e = $(id); if (e) e.innerHTML = h; }
   function get(url) { return fetch(url, { cache: 'no-store' }).then(function (r) { if (!r.ok) throw new Error(url + ' ' + r.status); return r.json(); }); }
@@ -69,7 +71,11 @@
   function sinceTxt() { return H ? mdy(H.station.since) : DASH; }
   function areaYears() { var a = H && H.area.primary; return a && a.rows ? a.first.slice(0, 4) + NDASH + a.last.slice(0, 4) : DASH; }
   function primName() { return H ? H.area.primary.name : 'area station'; }
-  function noArea() { return '<div class="empty">No area history yet. Set ALMANAC_AREA_PRIMARY to a nearby NOAA climate station, then load it once with <b>python -m almanac.cli area-history load</b>.</div>'; }
+  function noArea() { return '<div class="empty">No area history yet. Set ALMANAC_AREA_PRIMARY to a nearby NOAA climate station, then load it once, inside the container, with <b>python -m almanac.cli area-history load</b>.</div>'; }
+
+  // finished days the readings cover only in part: the newest few, as words
+  function partDays(list) { return !list || !list.length ? '' : 'Part days (readings cover under 90%): ' + someDays(list.map(function (p) { return p.day; })) + '.'; }
+  function someDays(ds) { return ds.slice(0, 5).map(md).join(', ') + (ds.length > 5 ? ' and ' + (ds.length - 5) + ' more' : ''); }
 
   /* ---- header ---- */
   function renderHeader() {
@@ -81,6 +87,99 @@
     if (ar.primary.rows) tags += '<span class="tag hi">Area history ' + areaYears() + MID + esc(ar.primary.name.split(' ')[0]) + MID + 'daily high, low, rain</span>';
     setHTML('h-tags', tags);
     setHTML('h-place', H.place ? esc(H.place) : '');
+  }
+
+  /* ---- all readings: the list, and one reading's history ---- */
+  var RCOL = { Outside: '#7DD3FC', Wind: '#2dd4bf', Rain: '#60a5fa', Sun: '#f5b335', Lightning: '#e3c84a', Pressure: '#a78bfa', Indoors: '#6bbf59', 'Air quality': '#94a3b8', Pollen: '#a3c644' };
+  var COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+  function rUnit(D) { return D.unit === '\u00b0F' ? DEG : D.unit === '%' ? '%' : D.unit === '\u00b0' || D.unit === '0-5' || D.unit === 'index' || D.unit === 'strikes' ? '' : ' ' + D.unit; }
+  function rVal(D, v) {
+    if (!has(v)) return D.calm && v === D.now ? 'Calm' : DASH;
+    if (D.kind === 'direction') return COMPASS[Math.round(v / 45) % 8];
+    return Number(v).toFixed(D.digits).replace(/^-(0(\.0+)?)$/, '$1') + rUnit(D);
+  }
+  function rWhen(ts) { var p = parts(ts); return MON[p.m - 1] + ' ' + p.d + ', ' + clock(ts); }
+  function rWhen2(ts) { return rWhen(ts).replace(', ', '<br>'); }  // the day, and under it the time
+  function renderReadings(D) {
+    var one = !!D.points;
+    $('rd-list').hidden = one; $('rd-one').hidden = !one;
+    if (one) { renderReading(D); return; }
+    if (!D.readings.length) { setHTML('rd-list', '<div class="empty">Nothing recorded yet.</div>'); return; }
+    var groups = [], by = {};
+    D.readings.forEach(function (r) { if (!by[r.group]) { by[r.group] = []; groups.push(r.group); } by[r.group].push(r); });
+    setHTML('rd-list', '<div class="sect"><span class="mdi mdi-thermometer-lines" style="color:#7DD3FC"></span>ALL READINGS <span class="sub">everything that is kept; tap one for its history</span></div><div class="rdg">' + groups.map(function (g) {
+      return '<div class="card"><div class="ctitle"><span class="t">' + esc(g.toUpperCase()) + '</span>' + (by[g].every(function (r) { return r.area; }) ? '<span class="tag ar">Area</span>' : '') + '</div>' + by[g].map(function (r) {
+        return '<a class="rdr" href="#readings/' + r.name + '"><span class="n">' + esc(r.label) + '</span><span class="v">' + rVal(r, r.now) + (r.kind === 'total' || r.kind === 'strikes' ? ' <small>today</small>' : r.kind === 'closest' && has(r.now) ? ' <small>last</small>' : '') + '</span><span class="mdi mdi-chevron-right"></span></a>';
+      }).join('') + '</div>';
+    }).join('') + alertsCard(D) + '</div>');
+  }
+  function alertsCard(D) {  // the Weather Service alerts there were; the newest five open
+    if (!D.alerts) return '';
+    var rows = D.alerts.map(function (a) { return '<div class="rdr"><span class="n">' + esc(a.event) + '<small>' + rWhen(a.start) + (a.on ? ', in force now' : ' to ' + (dayOf(a.end) === dayOf(a.start) ? clock(a.end) : rWhen(a.end))) + '</small></span></div>'; });
+    return '<div class="card"><div class="ctitle"><span class="t">PAST ALERTS</span><span class="tag ar">Area</span></div>' + (rows.length ? rows.slice(0, 5).join('') : '<div class="empty">None so far.</div>') + (rows.length > 5 ? '<details class="rdold"><summary>' + (rows.length - 5) + ' earlier</summary>' + rows.slice(5).join('') + '</details>' : '') + '</div>';
+  }
+  function renderReading(D) {
+    $('rd-tag').className = 'tag ' + (D.area ? 'ar' : 'st'); setHTML('rd-tag', D.area ? 'Area' : 'Your station');
+    [].forEach.call($('rd-seg').children, function (b) { b.classList.toggle('on', b.getAttribute('data-r') === D.range); });
+    setHTML('rd-name', esc(D.label));
+    var old = has(D.ts) && Date.now() / 1000 - D.ts > Math.max(900, D.gap === 3600 ? 0 : D.gap);
+    setHTML('rd-now', rVal(D, D.now) + ' <small>' + (D.kind === 'total' || D.kind === 'strikes' ? 'today' : D.kind === 'closest' ? 'last strike' : D.nightly ? 'night of ' + dayOf(D.ts) : old ? 'at ' + rWhen(D.ts) : 'now') + '</small>');
+    var days = D.by === 'day';
+    setHTML('rd-when', days ? range(D.start, D.end) : D.range === '24h' ? (D.back ? wmd(isoDay(D.start)) : 'Last 24 hours') : (D.back ? '' : 'Last 7 days: ') + dayOf(D.start) + ' ' + NDASH + ' ' + dayOf(D.back ? D.end - 1 : D.end));
+    $('rd-older').disabled = !D.older; $('rd-newer').disabled = !D.back;
+    var seen = D.points.filter(function (p) { return has(p.v); });
+    setHTML('rd-cap', !seen.length ? '' : D.nightly ? 'One low for each night, by the evening it began.' : days && D.kind === 'mean' ? 'Line: each day\u2019s average. Shaded: lowest to highest.' : days && D.kind === 'peak' ? 'The highest of each day.' : D.kind === 'peak' ? 'The highest of each ' + (D.step === 300 ? '5 minutes' : 'hour') + '.' : D.kind === 'direction' ? 'Where the wind came from. Calm times are left out.' : D.kind === 'closest' ? 'A dot for each ' + (days ? 'day' : D.step === 300 ? '5 minutes' : 'hour') + ' with lightning.' : '');
+    drawReading(D, seen);
+    var st = [];
+    function add(l, v, w) { st.push('<div><div class="l">' + l + '</div><div class="v">' + v + '</div>' + (w ? '<div class="l">' + w + '</div>' : '') + '</div>'); }
+    if (D.low) add('Lowest', rVal(D, D.low.v), D.nightly ? dayOf(D.low.ts) : rWhen2(D.low.ts));
+    if (has(D.average)) add('Average', rVal(D, D.average));
+    if (D.high) add('Highest', rVal(D, D.high.v), D.nightly ? dayOf(D.high.ts) : rWhen2(D.high.ts));
+    if (has(D.total)) add('Total', rVal(D, D.total));
+    if (D.most && D.most.v > 0) add(days ? 'Most in a day' : 'Most in an hour', rVal(D, D.most.v), days ? md(D.most.day) : rWhen2(D.most.ts - D.step / 2));
+    if (D.closest) add('Closest', rVal(D, D.closest.v), days ? md(D.closest.day) : rWhen2(D.closest.ts));
+    setHTML('rd-stats', st.join(''));
+    setHTML('rd-since', 'Recorded since ' + mdy(D.since) + '.');
+    setHTML('rd-more', D.group_names.length < 2 ? '' : D.group_names.map(function (g) { return '<a href="#readings/' + g.name + '"' + (g.name === D.name ? ' class="on"' : '') + '>' + esc(g.label) + '</a>'; }).join(''));
+  }
+  function isoDay(ts) { var p = parts(ts); return p.y + '-' + String(p.m).padStart(2, '0') + '-' + String(p.d).padStart(2, '0'); }
+  function dayOf(ts) { var p = parts(ts); return MON[p.m - 1] + ' ' + p.d; }
+  function niceStep(span) { var e = Math.pow(10, Math.floor(Math.log10(span / 5))), m = span / 5 / e; return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * e; }
+  function drawReading(D, seen) {
+    if (!seen.length) { setHTML('rd-chart', '<div class="empty">' + (D.kind === 'closest' ? 'No lightning in this time.' : D.kind === 'direction' ? 'No wind in this time.' : 'No readings in this time.') + '</div>'); return; }
+    var days = D.by === 'day', bars = D.kind === 'total' || D.kind === 'strikes', c = RCOL[D.group] || '#7DD3FC', all = [];
+    seen.forEach(function (p) { all.push(p.v); if (D.kind === 'mean' && has(p.low)) all.push(p.low, p.high); });
+    if (D.low && !days) all.push(D.low.v, D.high.v);
+    var lo = Math.min.apply(null, all), hi = Math.max.apply(null, all), least = 4 * Math.pow(10, -D.digits), zero = bars || D.kind === 'peak' || D.kind === 'closest' || (lo >= 0 && lo < (hi - lo) / 2 && D.unit !== '\u00b0F');
+    if (D.kind === 'direction') { lo = 0; hi = 360; }
+    if (zero) lo = 0;
+    if (hi - lo < least) { hi += zero ? least - (hi - lo) : least / 2; if (!zero) lo -= least / 2; }
+    var step = D.kind === 'direction' ? 90 : Math.max(niceStep(hi - lo), Math.pow(10, -D.digits));
+    if (D.kind !== 'direction') { lo = Math.floor(lo / step + 1e-9) * step; hi = Math.ceil(hi / step - 1e-9) * step; }
+    var dec = Math.max(0, -Math.floor(Math.log10(step) + 1e-9));
+    mk('rd-chart', 280, function (W, Hh) {
+      var L = 56, R = W - 12, Tp = 16, B = Hh - 34, o = '', n = D.points.length;
+      var X = days ? function (p, i) { return sc(i + .5, 0, n, L, R); } : function (p) { return sc(p.ts, D.start, D.end, L, R); };
+      var Y = function (v) { return sc(v, lo, hi, B, Tp); };
+      for (var v = lo; v <= hi + step / 1000; v += step) o += hline(L, R, Y(v)) + T(L - 8, Y(v) + 5, D.kind === 'direction' ? ['N', 'E', 'S', 'W', 'N'][Math.round(v / 90)] : v.toFixed(dec).replace(/^-(0(\.0+)?)$/, '$1') + (D.unit === '\u00b0F' ? DEG : D.unit === '%' ? '%' : ''), { a: 'end' });
+      if (days) { var every = Math.ceil(n / Math.max(3, Math.floor((R - L) / 62))); D.points.forEach(function (p, i) { if (i % every === 0) o += T(X(p, i), B + 24, md(p.day), { a: 'middle' }); }); }
+      else o = dayTicks(D.start, D.end, function (t) { return sc(t, D.start, D.end, L, R); }, B, o);
+      if (bars) {
+        var bw = Math.max(1, Math.min(32, (R - L) / (days ? n : 24) * .7));
+        D.points.forEach(function (p, i) { if (has(p.v)) o += '<rect x="' + (X(p, i) - bw / 2).toFixed(1) + '" y="' + Math.min(Y(p.v), B - 1.5).toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + Math.max(1.5, B - Y(p.v)).toFixed(1) + '" fill="' + (p.v > 0 ? c : 'rgba(255,255,255,.25)') + '"/>'; });
+        return o;
+      }
+      if (D.kind === 'direction' || D.kind === 'closest') {
+        D.points.forEach(function (p, i) { if (has(p.v)) o += '<circle cx="' + X(p, i).toFixed(1) + '" cy="' + Y(p.v).toFixed(1) + '" r="' + (n > 100 && !days ? 2.2 : 4) + '" fill="' + c + '"/>'; });
+        return o;
+      }
+      var run = [], band = '';  // a day without readings breaks the line and the shading
+      function close() { if (run.length > 1) band += '<polygon fill="' + c + '" fill-opacity=".18" points="' + run.map(function (q) { return q[0] + ',' + q[1]; }).concat(run.slice().reverse().map(function (q) { return q[0] + ',' + q[2]; })).join(' ') + '"/>'; else if (run.length) band += '<line x1="' + run[0][0] + '" x2="' + run[0][0] + '" y1="' + run[0][1] + '" y2="' + run[0][2] + '" stroke="' + c + '" stroke-opacity=".35" stroke-width="6"/>'; run = []; }
+      if (days && D.kind === 'mean' && !D.nightly) { D.points.forEach(function (p, i) { if (has(p.low)) run.push([X(p, i).toFixed(1), Y(p.high).toFixed(1), Y(p.low).toFixed(1)]); else close(); }); close(); }
+      var pts = [], prev = null;
+      D.points.forEach(function (p, i) { if (!has(p.v)) { pts.push(null); return; } if (!days && prev && p.ts - prev > Math.max(D.step, D.gap) * 1.5) pts.push(null); pts.push([X(p, i), Y(p.v)]); prev = p.ts; });
+      return o + band + segs(pts, c, 2.5);
+    });
   }
 
   /* ---- tab 1: today in context ---- */
@@ -148,8 +247,8 @@
     if (s) {
       h += '<div class="ctitle"><span class="t">THAT DAY</span><span class="tag st">Your station</span></div>';
       h += row('thermometer-chevron-up', '#e3a33a', 'High', '<b>' + deg(s.high) + '</b>' + (has(s.high_ts) ? ' <span class="q">at ' + clock(s.high_ts) + '</span>' : ''), true);
-      h += row('thermometer-chevron-down', '#5b8fd6', 'Low', '<b>' + deg(s.low) + '</b>' + (has(s.low_ts) ? ' <span class="q">at ' + clock(s.low_ts) + (s.frost ? MID + 'frost' : '') + '</span>' : ''));
-      h += row('water', '#7DD3FC', 'Rain', '<b>' + (has(s.rain) ? fx(s.rain, 2) + ' in' : DASH) + '</b>');
+      h += row('thermometer-chevron-down', '#5b8fd6', 'Low', '<b>' + low(s.low) + '</b>' + (has(s.low_ts) ? ' <span class="q">at ' + clock(s.low_ts) + (s.frost ? MID + frostWord() : '') + '</span>' : ''));
+      h += row('water', '#7DD3FC', 'Rain', '<b>' + (has(s.rain) ? fx(s.rain, 2) + ' in' : DASH) + '</b>' + (s.rain_catchup ? ' <span class="q">' + MID + fx(s.rain_catchup, 2) + ' in counted after a gap</span>' : ''));
       h += row('weather-windy', '#2dd4bf', 'Peak gust', has(s.gust) ? '<b>' + Math.round(s.gust) + ' mph</b>' + (s.gust_dir_name ? ' from ' + s.gust_dir_name : '') + (has(s.gust_ts) ? ' <span class="q">at ' + clock(s.gust_ts) + '</span>' : '') : '<b>' + DASH + '</b>');
       h += row('water-percent', '#60a5fa', 'Avg humidity', '<b>' + (has(s.humidity) ? Math.round(s.humidity) + '%' : DASH) + '</b>');
       h += row('white-balance-sunny', '#f5b335', 'Sunshine', '<b>' + (has(s.sunshine) ? fx(s.sunshine, 1) + ' h' : DASH) + '</b>');
@@ -165,7 +264,7 @@
       if (a) {
         h += row('', '', '<b style="color:#d8c7a0">' + esc(a.station) + '</b>', '', true);
         h += row('thermometer-chevron-up', '#e3a33a', 'High', '<b>' + deg(a.tmax) + '</b>');
-        h += row('thermometer-chevron-down', '#5b8fd6', 'Low', '<b>' + deg(a.tmin) + '</b>' + (has(a.tmin) && a.tmin <= H.frost ? ' <span class="q">frost</span>' : ''));
+        h += row('thermometer-chevron-down', '#5b8fd6', 'Low', '<b>' + low(a.tmin) + '</b>' + (has(a.tmin) && a.tmin <= H.frost ? ' <span class="q">' + frostWord() + '</span>' : ''));
         h += row('water', '#7DD3FC', 'Rain', '<b>' + (has(a.prcp) ? fx(a.prcp, 2) + ' in' : DASH) + '</b>');
         h += row('snowflake', '#93C5FD', 'Snowfall', '<b>' + (has(a.snow) ? fx(a.snow, 1) + ' in' : DASH) + '</b>');
       } else h += '<div class="empty">No area record for this date (a gap in the area history).</div>';
@@ -190,7 +289,7 @@
     r += '<div style="font-size:15px;color:#9aa0a6;padding:12px 4px 4px">The last 5 years on ' + md(D.date) + '</div>';
     r += '<table><tr><th>Year</th><th>High</th><th>Low</th><th>Rain</th><th></th></tr>';
     hi.years.forEach(function (y) { r += '<tr><td>' + y.year + '</td><td>' + deg(y.high) + '</td><td>' + deg(y.low) + '</td><td>' + fx(y.rain, 2) + '</td><td class="k">' + esc(y.note || '') + '</td></tr>'; });
-    r += '</table><div class="q" style="font-size:15px;padding:8px 4px 0">' + esc(hi.station) + ', normals ' + H.area.normals[0] + NDASH + H.area.normals[1] + ', records ' + areaYears() + '</div>';
+    r += '</table><div class="q" style="font-size:15px;padding:8px 4px 0">' + esc(hi.station) + ', normals ' + H.area.normals[0] + NDASH + H.area.normals[1] + ', records ' + areaYears() + '. Frost = a low of ' + num(H.frost) + DEG + ' or below.</div>';
     setHTML('d-hist', r);
   }
   function drawDayCurve(s, day) {
@@ -223,18 +322,19 @@
     h += '<tr><th style="width:26%"></th><th style="width:37%"><span class="tag st">Your station (since ' + esc(mdy(D.since)) + ')</span></th><th><span class="tag hi">Area (' + (H.area.years || 0) + ' years, ' + areaYears() + ')</span></th></tr>';
     var none = s.days ? null : na('no station days yet');
     function R(icon, color, k, sv, av) { h += '<tr><td class="k"><span class="mdi mdi-' + icon + '" style="color:' + color + '"></span>' + k + '</td><td>' + (none || sv) + '</td><td>' + (a.rows ? av : na('no area history loaded yet')) + '</td></tr>'; }
+    function on(rec) { return mdy(rec.day) + (rec.part_day ? MID + 'part day' : ''); }
     function cx(rec, f) { return has(rec.cross) ? MID + esc(a.cross_station) + ' ' + f(rec.cross) : ''; }
-    R('thermometer-chevron-up', '#e3a33a', 'Record high', s.high ? cell(deg(s.high.value), mdy(s.high.day)) : na(DASH), a.high ? cell(deg(a.high.value), mdy(a.high.day) + cx(a.high, deg)) : na(DASH));
-    R('thermometer-chevron-down', '#5b8fd6', 'Record low', s.low ? cell(deg(s.low.value), mdy(s.low.day)) : na(DASH), a.low ? cell(deg(a.low.value), mdy(a.low.day) + cx(a.low, deg)) : na(DASH));
-    R('weather-windy', '#2dd4bf', 'Peak gust', s.gust ? cell(Math.round(s.gust.value) + ' mph', mdy(s.gust.day), s.gust.dir_name ? ' from ' + s.gust.dir_name : '') : na(DASH), na('not in area history (wind is station-only)'));
-    R('weather-pouring', '#7DD3FC', 'Wettest day', s.wettest ? cell(fx(s.wettest.value, 2) + ' in', mdy(s.wettest.day)) : na(DASH), a.wettest ? cell(fx(a.wettest.value, 2) + ' in', mdy(a.wettest.day) + cx(a.wettest, function (v) { return fx(v, 2) + ' in'; })) : na(DASH));
+    R('thermometer-chevron-up', '#e3a33a', 'Record high', s.high ? cell(deg(s.high.value), on(s.high)) : na(DASH), a.high ? cell(deg(a.high.value), mdy(a.high.day) + cx(a.high, deg)) : na(DASH));
+    R('thermometer-chevron-down', '#5b8fd6', 'Record low', s.low ? cell(deg(s.low.value), on(s.low)) : na(DASH), a.low ? cell(deg(a.low.value), mdy(a.low.day) + cx(a.low, deg)) : na(DASH));
+    R('weather-windy', '#2dd4bf', 'Peak gust', s.gust ? cell(Math.round(s.gust.value) + ' mph', on(s.gust), s.gust.dir_name ? ' from ' + s.gust.dir_name : '') : na(DASH), na('not in area history (wind is station-only)'));
+    R('weather-pouring', '#7DD3FC', 'Wettest day', s.wettest ? cell(fx(s.wettest.value, 2) + ' in', on(s.wettest)) : na(DASH), a.wettest ? cell(fx(a.wettest.value, 2) + ' in', mdy(a.wettest.day) + cx(a.wettest, function (v) { return fx(v, 2) + ' in'; })) : na(DASH));
     R('weather-sunny-alert', '#f5b335', 'Longest dry spell', s.dry_spell ? cell(s.dry_spell.days + ' day' + (s.dry_spell.days === 1 ? '' : 's'), (s.dry_spell.days > 1 ? range(s.dry_spell.start, s.dry_spell.end) : mdy(s.dry_spell.start)) + (s.dry_spell.going ? MID + 'still going' : '')) : na(DASH), a.dry_spell ? cell(a.dry_spell.days + ' days', range(a.dry_spell.start, a.dry_spell.end)) : na(DASH));
     var ff = s.first_fall_frost ? cell(md(s.first_fall_frost), s.first_fall_frost.slice(0, 4) + (s.started_after_area_frost ? ' (station started after the area’s first frost, ' + md(s.started_after_area_frost) + ')' : '')) : na('not yet recorded');
     R('snowflake', '#93C5FD', 'First fall frost', ff, a.first_fall ? cell(md(a.first_fall.earliest), 'earliest, ' + a.first_fall.earliest.slice(0, 4) + MID + 'average ' + md('2001-' + a.first_fall.average)) : na(DASH));
     R('flower-outline', '#6bbf59', 'Last spring frost', s.last_spring_frost ? cell(md(s.last_spring_frost), s.last_spring_frost.slice(0, 4)) : na('not yet recorded'), a.last_spring ? cell(md(a.last_spring.latest), 'latest, ' + a.last_spring.latest.slice(0, 4) + MID + 'average ' + md('2001-' + a.last_spring.average)) : na(DASH));
-    R('thermometer-low', '#5b8fd6', 'Coldest feels-like', s.feels ? cell(deg(s.feels.value), mdy(s.feels.day) + ', ' + clock(s.feels.ts)) : na(DASH), na('not in area history (needs wind + humidity)'));
+    R('thermometer-low', '#5b8fd6', 'Coldest feels-like', s.feels ? cell(deg(s.feels.value), mdy(s.feels.day) + ', ' + clock(s.feels.ts) + (s.feels.part_day ? MID + 'part day' : '')) : na(DASH), na('not in area history (needs wind + humidity)'));
     h += '</table></div>';
-    h += '<div class="q" style="font-size:15px;padding:8px 4px 0">Your station: ' + s.days + ' day' + (s.days === 1 ? '' : 's') + ' with outdoor readings, so its records are only days old. Area: ' + esc(a.station || primName()) + '. Frost = a low of ' + num(D.frost) + DEG + ' or below.</div>';
+    h += '<div class="q" style="font-size:15px;padding:8px 4px 0">Your station: ' + s.days + ' day' + (s.days === 1 ? '' : 's') + ' with outdoor readings' + (s.days < 60 ? ', so its records are still young' : '') + '. Area: ' + esc(a.station || primName()) + '. Frost = a low of ' + num(D.frost) + DEG + ' or below.' + (h.indexOf('part day') >= 0 ? ' Part day = readings cover under 90% of it.' : '') + '</div>';
     setHTML('r-card', h);
   }
 
@@ -250,11 +350,11 @@
       drawHourTemp(D); drawDayRain(D.days.map(function (d) { return { day: d.day, rain: d.rain, source: 'station' }; })); drawHourWind(D);
     } else {
       var areaDays = D.days.filter(function (d) { return d.source === 'area'; }).length;
-      setHTML('t-note', label + ' shown: ' + range(D.start, D.end) + '. ' + (areaDays ? 'Days before ' + md(D.since) + ' are <span class="tag hi">Area history</span> (' + esc(D.area_station) + ': high, low and rain only; no wind). ' : '') + 'Your station: ' + sdTxt + ' with outdoor readings.');
+      setHTML('t-note', label + ' shown: ' + range(D.start, D.end) + '. ' + (areaDays ? 'Days before ' + md(D.since) + ' are <span class="tag hi">Area history</span> (' + esc(D.area_station) + ': high, low and rain only; no wind). ' : '') + 'Your station: ' + sdTxt + ' with outdoor readings. ' + partDays(D.part_days));
       drawDayTemp(D); drawDayRain(D.days); drawDayWind(D);
     }
-    var t = D.table, rows = t.filter(function (r) { return parts(r.ts).h % 2 === 0; });
-    setHTML('t-tablehead', 'Hourly table' + MID + wmd(D.table_day) + ' <span class="q">(every 2 hours shown' + (t.some(function (r) { return r.kind === 'ha_hourly'; }) ? '; hours imported from Home Assistant are its hourly figures' : '') + ')</span>');
+    var t = D.table, hourOf = function (r) { return parts(r.ts).h; }, rows = PastLoad.tableRows(t, hourOf);
+    setHTML('t-tablehead', 'Hourly table' + MID + wmd(D.table_day) + ' <span class="q">(every 2 hours shown' + (rows.some(function (r) { return hourOf(r) % 2; }) ? ', and any hour with rain' : '') + (t.some(function (r) { return r.kind === 'ha_hourly'; }) ? '; hours imported from Home Assistant are its hourly figures' : '') + ')</span>');
     var h = '<tr><th>Hour</th><th>Obs</th><th>Avg</th><th>High</th><th>Low</th><th>Rain</th><th>Avg wind</th><th>Peak gust</th></tr>';
     if (!rows.length) h += '<tr><td colspan="8" class="k">No station readings that day.</td></tr>';
     rows.forEach(function (r) {
@@ -289,7 +389,7 @@
   function drawHourWind(D) {
     var pts = D.points.filter(function (p) { return has(p.wind) || has(p.gust); });
     if (!pts.length) { setHTML('cwind', '<div class="empty">No wind readings in this range.</div>'); return; }
-    // gusts: the peak in each hour (24h) or every third hour (7d), as in the mockup
+    // gusts: the peak in each hour (24h) or every third hour (7d)
     var per = D.range === '24h' ? 3600 : 3 * 3600, gb = {};
     pts.forEach(function (p) { if (!has(p.gust)) return; var k = Math.floor(p.ts / per); if (!gb[k] || p.gust > gb[k].gust) gb[k] = p; });
     var gusts = Object.keys(gb).map(function (k) { return gb[k]; });
@@ -330,7 +430,7 @@
       return o;
     });
   }
-  function stationStartX(D, X) { var i = -1; D.days.forEach(function (d, k) { if (i < 0 && d.source === 'station') i = k; }); return i < 0 ? null : X(i); }
+  function stationStartX(D, X) { var i = -1; D.days.forEach(function (d, k) { if (d.day === D.station_starts) i = k; }); return i < 0 ? null : X(i); }
   function drawDayTemp(D) {
     var ds = D.days, n = ds.length, vals = [];
     ds.forEach(function (d) { if (has(d.high)) vals.push(d.high); if (has(d.low)) vals.push(d.low); });
@@ -346,8 +446,9 @@
         o += segs(ds.map(function (d, i) { return d.source === src && has(d.low) ? [X(i), Y(d.low)] : null; }), loC, w);
       });
       var sx = stationStartX(D, X);
+      var left = sx < (L + R) / 2;  // the label goes on the side of the line with room
       var narrow = W < 520;  // a phone: the legend takes two rows and the station label goes below it
-      if (sx !== null && sx > L + 4) o += '<line x1="' + sx + '" x2="' + sx + '" y1="' + Tp + '" y2="' + B + '" stroke="rgba(134,239,172,.5)" stroke-dasharray="4 4"/>' + T(Math.max(sx - 6, L + 200), Tp + (narrow ? 50 : 32), 'your station starts ' + md(D.since), { c: '#86EFAC', a: 'end', w: 700 });
+      if (sx !== null && sx > L + 4) o += '<line x1="' + sx + '" x2="' + sx + '" y1="' + Tp + '" y2="' + B + '" stroke="rgba(134,239,172,.5)" stroke-dasharray="4 4"/>' + T(left ? Math.min(sx + 6, R - 170) : sx - 6, Tp + (narrow ? 50 : 32), 'your station starts ' + md(D.since), { c: '#86EFAC', a: left ? 'start' : 'end', w: 700 });
       var every = Math.ceil(n / 12);
       ds.forEach(function (d, k) { if (k % every === 0) o += T(X(k), B + 24, n > 400 ? MON[dParts(d.day).m - 1] + ' ' + String(dParts(d.day).y).slice(2) : md(d.day), { a: 'middle' }); });
       o += T(L + 8, Tp + 14, 'daily high', { c: '#e3a33a', w: 700 }) + T(L + 100, Tp + 14, 'daily low', { c: '#5b8fd6', w: 700 }) + T(narrow ? L + 8 : L + 186, Tp + (narrow ? 32 : 14), 'faint: area history', { c: '#d8c7a0' });
@@ -377,10 +478,11 @@
     var mode = state.calMode;
     [].forEach.call(document.querySelectorAll('#cal-seg button'), function (b) { b.classList.toggle('on', b.getAttribute('data-m') === mode); });
     setHTML('cal-title', mode === 'high' ? 'CALENDAR' + MID + 'DAILY HIGH' : 'CALENDAR' + MID + 'DAILY RAIN');
+    setHTML('ccal-cap', partDays(D.station.part_days));
     if (!D.years.length) { setHTML('ccal', noArea()); setHTML('ckey', ''); return; }
     var col = function (v) { return mode === 'high' ? (has(v) ? heat(v) : null) : rainColor(v); };
-    var ny = D.years.length, rh = 16;
-    mk('ccal', ny * rh + 64, function (W) {
+    var ny = D.years.length, rh = 16, st = D.station, sh = rh + 10;  // one green row per year of the station
+    mk('ccal', ny * rh + 38 + st.years.length * sh, function (W) {
       var L = 118, R = W - 8, Tp = 26, o = '', cw = (R - L) / 366;
       var mdays = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
       mdays.forEach(function (d, i) { o += T(L + d * cw + 2, Tp - 8, MON[i]); });
@@ -389,12 +491,14 @@
         o += T(L - 10, yy + 12.5, y.year, { a: 'end', c: 'rgba(255,255,255,.55)' });
         for (var d = 0; d < arr.length; d++) { var c = col(arr[d]); if (c) o += '<rect x="' + (L + d * cw).toFixed(2) + '" y="' + yy + '" width="' + (cw + .4).toFixed(2) + '" height="' + (rh - 2) + '" fill="' + c + '" opacity=".62"/>'; }
       });
-      var sy = Tp + ny * rh + 10, st = D.station, arr = st[mode], first = -1;
-      o += '<rect x="' + (L - 2) + '" y="' + (sy - 3) + '" width="' + (R - L + 4) + '" height="' + (rh + 6) + '" rx="4" fill="none" stroke="rgba(134,239,172,.5)"/>';
-      o += T(L - 10, sy + 13, st.year, { a: 'end', c: '#86EFAC', w: 800 });
-      for (var d = 0; d < arr.length; d++) { var c = col(arr[d]); if (c) { if (first < 0) first = d; o += '<rect x="' + (L + d * cw).toFixed(2) + '" y="' + sy + '" width="' + (cw + .4).toFixed(2) + '" height="' + rh + '" fill="' + c + '"/>'; } }
       var sp = dParts(st.since), sdoy = Math.round((Date.UTC(sp.y, sp.m - 1, sp.d) - Date.UTC(sp.y, 0, 1)) / 86400000);
-      o += T(L + Math.max(sdoy - 8, 240) * cw, sy + 13, 'your station starts ' + md(st.since) + (first < 0 ? ' (no days with readings yet)' : ''), { a: 'end', c: '#86EFAC', w: 700 });
+      st.years.forEach(function (y, k) {
+        var sy = Tp + ny * rh + 10 + k * sh, arr = y[mode];
+        o += '<rect x="' + (L - 2) + '" y="' + (sy - 3) + '" width="' + (R - L + 4) + '" height="' + (rh + 6) + '" rx="4" fill="none" stroke="rgba(134,239,172,.5)"/>';
+        o += T(L - 10, sy + 13, y.year, { a: 'end', c: '#86EFAC', w: 800 });
+        for (var d = 0; d < arr.length; d++) { var c = col(arr[d]); if (c) o += '<rect x="' + (L + d * cw).toFixed(2) + '" y="' + sy + '" width="' + (cw + .4).toFixed(2) + '" height="' + rh + '" fill="' + c + '"/>'; }
+        if (y.year === sp.y) o += T(L + Math.max(sdoy - 8, 240) * cw, sy + 13, 'your station starts ' + md(st.since) + (st.days ? '' : ' (no days with readings yet)'), { a: 'end', c: '#86EFAC', w: 700 });
+      });
       return o;
     });
     var kbox = $('ckey'), knarrow = !!kbox && kbox.clientWidth < 700;  // a phone: the note goes on two rows under the key
@@ -502,7 +606,7 @@
     var g = S.gdd, gmax = Math.max(g.total, g.normal || 0);
     h += '<div class="stat"><div class="lab2"><span class="mdi mdi-sprout" style="color:#6bbf59"></span> Growing degree days (base 50' + DEG + ')</div><div class="num">' + g.total.toLocaleString('en-US') + ' <small>in ' + g.year + '</small></div>';
     h += cmp(String(g.year), g.total, gmax, '#6bbf59', g.total.toLocaleString('en-US')) + cmp('normal', g.normal, gmax, 'rgba(255,255,255,.35)', has(g.normal) ? Math.round(g.normal).toLocaleString('en-US') : null);
-    h += '<div class="split">' + (au ? g.area.toLocaleString('en-US') + ' from area history (Jan 1' + NDASH + au + ') + ' : '') + g.station.toLocaleString('en-US') + ' from your station</div></div>';
+    h += '<div class="split">' + (g.area_until ? g.area.toLocaleString('en-US') + ' from area history (Jan 1' + NDASH + md(g.area_until) + ') + ' : '') + g.station.toLocaleString('en-US') + ' from your station</div></div>';
     h += '</div>';
     setHTML('s-card', h);
   }
@@ -516,7 +620,7 @@
     var word = '';
     if (has(code) && code !== '') {
       var c = +code;
-      if (s.name.indexOf('Channel') === 0) word = c === 0 ? 'good' : 'low';
+      if (s.flag) word = c === 0 ? 'good' : 'low';
       else word = c >= 2 ? 'level ' + c + ' of 5' : 'low (' + c + ' of 5)';
     }
     var low = word.indexOf('low') === 0;
@@ -541,6 +645,7 @@
     if (!rj.length) h += '<div class="q" style="font-size:15px;padding:0 4px">none of ' + D.readings_week.toLocaleString('en-US') + ' readings checked</div>';
     else { h += '<table><tr><th>Value</th><th>Check</th><th>Count</th></tr>'; rj.forEach(function (r) { h += '<tr><td>' + esc(r.value) + '</td><td>' + esc(r.kind) + '</td><td>' + r.count + '</td></tr>'; }); h += '</table><div class="q" style="font-size:15px;padding:4px">of ' + D.readings_week.toLocaleString('en-US') + ' readings checked; a rejected value is kept with its reason and left out of averages and records</div>'; }
     setHTML('st-sensors', h);
+    setHTML('st-rain', rainCheck(D.rain_check));
     mk('comp', Math.max(30, D.days.length * 27 + 8), function (W) {
       var o = '', L = 70, R = W - 74;
       D.days.forEach(function (p, i) { var y = 8 + i * 27, pc = p.complete * 100, c = pc < 99 ? '#e3c84a' : '#6bbf59'; o += T(L - 10, y + 12, md(p.day), { a: 'end' }) + '<rect x="' + L + '" y="' + y + '" width="' + (R - L) + '" height="14" rx="7" fill="rgba(255,255,255,.08)"/><rect x="' + L + '" y="' + y + '" width="' + ((R - L) * p.complete).toFixed(1) + '" height="14" rx="7" fill="' + c + '"/>' + T(R + 8, y + 12, (pc >= 99.95 ? '100' : pc.toFixed(1)) + '%' + (p.partial_day ? '*' : ''), { c: pc < 99 ? '#e3c84a' : '#cfd3d8' }); });
@@ -565,53 +670,98 @@
     w += '<div class="q" style="font-size:15px;padding:8px 4px 0">Wind, gust, humidity, UV and feels-like exist only from your station.</div>';
     setHTML('st-sources', w);
   }
+  // Rain check: the piezo (main rain) against the WH40 bucket on days either had 0.10 in or more
+  function rainCheck(R) {
+    var r = '<div class="ctitle"><span class="t">RAIN CHECK</span><span class="tag st">Your station</span></div>';
+    if (!R) return r + '<div class="empty">No bucket readings yet.</div>';
+    var S = R.summary, n = S.days, days = function (k) { return k + ' rainy day' + (k === 1 ? '' : 's'); };
+    function sg(v, d) { return (v > 0 ? '+' : v < 0 ? MINUS : '') + Math.abs(v).toFixed(d); }
+    var sum;
+    if (!R.since) sum = 'No bucket readings yet';
+    else if (!n) sum = 'No rainy days yet since the bucket started (' + md(R.since) + ')';
+    else if (!has(S.pct)) sum = 'Only <b>' + days(n) + '</b> so far ' + DASH + ' the average needs about 10';
+    else sum = 'Last ' + days(n) + ': ' + (S.matches ? 'piezo <b>matches the bucket</b>' : 'piezo reads <b>' + Math.abs(S.pct) + '% ' + (S.pct < 0 ? 'low' : 'high') + '</b> vs the bucket');
+    r += '<div class="sum">' + sum + '</div>';
+    if (R.rows.length) {
+      r += '<div class="tscroll"><table><tr><th>Date</th><th>Piezo</th><th>Bucket</th><th>Difference</th></tr>';
+      R.rows.forEach(function (x) {
+        var far = !has(x.pct) || Math.abs(x.pct) > 15;
+        r += '<tr' + (far ? ' class="far"' : '') + '><td class="d">' + md(x.day) + '</td><td>' + fx(x.piezo, 2) + '</td><td>' + fx(x.bucket, 2) + '</td><td class="df"><span class="nw">' + sg(x.diff, 2) + ' in</span><span class="nw">' + (has(x.pct) ? sg(x.pct, 0) + '%' : DASH) + '</span></td></tr>';
+      });
+      r += '</table></div>';
+    }
+    r += '<div class="q" style="font-size:15px;padding:8px 4px 0">Days under 0.10 in are left out; small amounts never agree.' + (R.left_out && R.left_out.length ? ' Also left out, because one gauge was silent while it rained: ' + someDays(R.left_out) + '.' : '') + '</div>';
+    r += '<div class="q" style="font-size:15px;padding:4px 4px 0">Piezo is the WS90 (main rain); bucket is the WH40 check gauge' + (R.since ? ', recording since ' + md(R.since) : '') + '. Difference is piezo minus bucket; <span class="warn">amber</span> = more than 15% apart.</div>';
+    return r;
+  }
   function signed(v) { if (!has(v)) return DASH; var r = Math.round(v * 10) / 10; return (r > 0 ? '+' : r < 0 ? MINUS : '') + Math.abs(r).toFixed(1) + DEG; }
 
   /* ---- loading and tabs ---- */
-  var TABS = ['today', 'day', 'records', 'trends', 'calendar', 'rain', 'normals', 'station'];
+  var TABS = ['readings', 'today', 'day', 'records', 'trends', 'calendar', 'rain', 'normals', 'station'];
   function url(tab) {
     if (tab === 'today') return '/api/v1/past/context';
     if (tab === 'day') return '/api/v1/past/day' + (state.day ? '?date=' + state.day : '');
     if (tab === 'records') return '/api/v1/past/records';
+    if (tab === 'readings') return state.reading ? '/api/v1/past/history?reading=' + encodeURIComponent(state.reading) + '&range=' + state.rdRange + '&back=' + state.rdBack : '/api/v1/past/readings';
     if (tab === 'trends') return '/api/v1/past/trends?range=' + state.range;
     if (tab === 'calendar') return '/api/v1/past/calendar';
     if (tab === 'rain') return '/api/v1/past/rain-years';
     if (tab === 'normals') return '/api/v1/past/normals' + (state.month ? '?month=' + state.month + '&day=' + state.mday : '');
     return '/api/v1/past/station';
   }
-  var RENDER = { today: renderToday, day: renderDay, records: renderRecords, trends: renderTrends, calendar: renderCalendar, rain: renderRain, normals: renderNormals, station: renderStation };
-  function show(tab, fresh) {
+  var RENDER = { readings: renderReadings, today: renderToday, day: renderDay, records: renderRecords, trends: renderTrends, calendar: renderCalendar, rain: renderRain, normals: renderNormals, station: renderStation };
+  var loader = PastLoad.make({
+    url: url, get: get, draw: function (tab, D) { RENDER[tab](D); }, now: function () { return Date.now() / 1000; },
+    say: function (at, error) {
+      setHTML('h-asof', has(at) ? 'as of ' + (Date.now() / 1000 - at < 43200 ? '' : fmt({ month: 'short', day: 'numeric' }).format(new Date(at * 1000)) + ', ') + clock(at) : '');
+      loadError(error);
+    }
+  });
+  function loadError(e) {
+    var box = $('load-err');
+    box.hidden = !e;
+    if (e) box.textContent = 'Could not load this view (' + e.message + '). Trying again every minute.';
+  }
+  function show(tab) {
+    if (!H) return;
     state.tab = tab;
     [].forEach.call(document.querySelectorAll('.tab'), function (a) { a.classList.toggle('on', a.getAttribute('data-tab') === tab); });
     [].forEach.call(document.querySelectorAll('section[data-v]'), function (s) { s.classList.toggle('on', s.getAttribute('data-v') === tab); });
     var on = document.querySelector('.tab.on');
     if (on && on.scrollIntoView && document.querySelector('.tabs').scrollWidth > window.innerWidth) on.scrollIntoView({ block: 'nearest', inline: 'center' });
-    var u = url(tab);
-    if (!fresh && cache[u]) { RENDER[tab](cache[u]); return Promise.resolve(); }
-    return get(u).then(function (D) { cache[u] = D; if (state.tab === tab) RENDER[tab](D); }).catch(function (e) {
-      var sec = document.querySelector('section[data-v="' + tab + '"] .card');
-      if (sec) sec.insertAdjacentHTML('afterbegin', '<div class="empty warn">Could not load this view (' + esc(e.message) + ').</div>');
-    });
+    loader.show(tab);
   }
-  function fromHash() { var t = (location.hash || '#today').slice(1); return TABS.indexOf(t) >= 0 ? t : 'today'; }
+  function fromHash() {
+    var t = (location.hash || '#today').slice(1), r = /^readings\/([a-z0-9_]+)$/.exec(t);
+    if (t === 'readings' || r) { var name = r ? r[1] : null; if (name !== state.reading) { state.reading = name; state.rdBack = 0; } t = 'readings'; }
+    return TABS.indexOf(t) >= 0 ? t : 'today';
+  }
 
   $('d-prev').addEventListener('click', function () { state.day = addDays(state.day || H.today, -1); show('day'); });
   $('d-next').addEventListener('click', function () { state.day = addDays(state.day || H.today, 1); show('day'); });
   $('d-input').addEventListener('change', function (e) { if (e.target.value) { state.day = e.target.value; show('day'); } });
   $('d-input').addEventListener('click', function (e) { if (e.target.showPicker) { try { e.target.showPicker(); } catch (x) { /* older browsers open it themselves */ } } });
+  $('rd-seg').addEventListener('click', function (e) { var r = e.target.getAttribute('data-r'); if (r) { state.rdRange = r; state.rdBack = 0; show('readings'); } });
+  $('rd-older').addEventListener('click', function () { state.rdBack += 1; show('readings'); });
+  $('rd-newer').addEventListener('click', function () { state.rdBack = Math.max(0, state.rdBack - 1); show('readings'); });
   $('t-seg').addEventListener('click', function (e) { var r = e.target.getAttribute('data-r'); if (r) { state.range = r; show('trends'); } });
   $('cal-seg').addEventListener('click', function (e) { var m = e.target.getAttribute('data-m'); if (m) { state.calMode = m; show('calendar'); } });
   $('n-month').addEventListener('change', function (e) { state.month = +e.target.value; var dim = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][state.month - 1]; state.mday = Math.min(+$('n-day').value || 1, dim); show('normals'); });
   $('n-day').addEventListener('change', function (e) { state.month = +$('n-month').value; state.mday = +e.target.value; show('normals'); });
-  window.addEventListener('hashchange', function () { show(fromHash()); });
+  window.addEventListener('hashchange', function () { show(fromHash()); if (state.tab === 'readings') window.scrollTo(0, 0); });
   var rz = null;
   window.addEventListener('resize', function () { clearTimeout(rz); rz = setTimeout(function () { show(state.tab); }, 150); });
   setInterval(function () { [].forEach.call(document.querySelectorAll('[data-ago]'), function (e) { var t = +e.getAttribute('data-ago'); if (t) e.textContent = ago(t); }); }, 5000);
-  setInterval(function () { if (state.tab === 'station' || state.tab === 'today') show(state.tab, true); }, 60000);
+  function tick() { if (!H || Date.now() - hAt > 600000) loadHeader(); if (H) loader.tick(); }
+  setInterval(tick, 60000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) tick(); });
 
-  get('/api/v1/past/header').then(function (h) {
-    H = h; TZ = h.tz || TZ; renderHeader();
-    state.day = addDays(h.today, -1);
-    show(fromHash());
-  }).catch(function (e) { setHTML('h-count', 'Could not load (' + esc(e.message) + ')'); });
+  function loadHeader() {
+    get('/api/v1/past/header').then(function (h) {
+      var first = !H;
+      H = h; hAt = Date.now(); TZ = h.tz || TZ; renderHeader();
+      if (first) { state.day = addDays(h.today, -1); show(fromHash()); }
+    }).catch(function (e) { if (!H) loadError(e); });
+  }
+  loadHeader();
 })();

@@ -17,7 +17,3 @@ and percent. A missing input gives a blank value, never a guess.
 Checked against: the published Magnus dew point (77 °F at 60 % → 62.1 °F), the NWS wind chill
 chart (0 °F at 15 mph → −19 °F) and heat index table (90 °F at 60 % → 100 °F)
 (`server/tests/test_formulas.py`).
-
-Phase 2 adds the rest of the spec's Calculations section (sea-level pressure, pressure trend,
-rain rate from the counter, wind run, Beaufort, clear-sky solar maximum, sunshine hours,
-evapotranspiration, degree days, chill hours, frost days, streaks, records).

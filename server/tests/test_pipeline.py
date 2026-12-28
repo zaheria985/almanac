@@ -2,7 +2,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import Connection, select
 
 from almanac.archive import build_archive, time_weights, vector_mean, weighted_mean
 from almanac.config import Settings, get_settings
@@ -62,12 +62,30 @@ def test_spike_is_stored_as_missing_with_a_reason_and_the_payload_kept() -> None
 def test_stuck_value_is_rejected_after_the_limit() -> None:
     settings = get_settings()
     with write_conn() as conn:
-        for hour in range(5):
-            stored = store_reading(conn, payload(pressure=29.40), T0 + hour * 3600, settings)
-            assert stored.values["pressure_abs"] == 29.40  # 0..4 h: still within the 6 h limit
-        late = store_reading(conn, payload(pressure=29.40), T0 + 7 * 3600, settings)
+        for ts in range(T0, T0 + 6 * 3600 + 1, 600):
+            stored = store_reading(conn, payload(pressure=29.40), ts, settings)
+            assert stored.values["pressure_abs"] == 29.40  # still within the 6 h limit
+        late = store_reading(conn, payload(pressure=29.40), ts + 600, settings)
     assert late.values["pressure_abs"] is None
     assert late.flags["pressure_abs"].startswith("stuck")
+
+
+def test_an_outage_does_not_count_as_unchanged() -> None:
+    """The same temperature before and after 5 hours without readings is not "stuck";
+    a sensor that really is stuck is still found, from the time it was seen."""
+    settings = get_settings()
+
+    def temps(conn: Connection, start: int, hours: float) -> list[float | None]:
+        times = range(start, start + int(hours * 3600) + 1, 600)
+        return [
+            store_reading(conn, payload(temp=41.0), ts, settings).values["out_temp"] for ts in times
+        ]
+
+    with write_conn() as conn:
+        assert None not in temps(conn, T0, 1)
+        after = temps(conn, T0 + 6 * 3600, 4)
+    assert after[:18] == [41.0] * 18  # 1 h before the outage and the first 3 h after it
+    assert after[-1] is None
 
 
 def test_time_weighted_average_uses_spans_and_caps_gaps() -> None:

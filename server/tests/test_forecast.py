@@ -10,9 +10,9 @@ from zoneinfo import ZoneInfo
 import httpx
 import pytest
 
-from almanac import config, forecast, moon, nws, predict
-from almanac.db import read_conn, write_conn
-from almanac.models import forecast_fetch, night_score, raw_reading
+from almanac import config, forecast, moon, notice, nws, predict
+from almanac.db import read_conn, set_state, write_conn
+from almanac.models import collector_state, forecast_fetch, night_score, raw_reading
 from almanac.page import page_data
 
 from .conftest import FIXTURES
@@ -89,7 +89,7 @@ def test_yard_low_offset_feels_like_and_scorecard_row() -> None:
     hist = [{"area_low": 30.0, "actual_low": 26.0, "calm_clear": 1, "offset": 0.0}] * 30
     learned = predict.predict_night(evening, hours, sky, hist, s, now)
     assert learned is not None and learned["offset"] == 4.0 and learned["yard_low"] == 22
-    assert learned["offset_basis"] == "average of 30 similar nights"
+    assert learned["offset_basis"] == "middle of 30 similar nights"
     assert not learned["low_is_area"]
     unlearned = predict.predict_night(evening, hours, {}, hist, s, now)  # no similar nights yet
     assert unlearned is not None and unlearned["offset"] == 0.0
@@ -113,6 +113,81 @@ def test_yard_low_offset_feels_like_and_scorecard_row() -> None:
         row = conn.execute(night_score.select()).mappings().one()
     assert row["area_low"] == 26 and row["yard_low"] == 26 and row["actual_low"] == 21.5
     assert row["actual_feels"] == 20.5 and row["coverage"] == 1.0 and row["calm_clear"] == 1
+
+
+def scored(area: float, actual: float, **kw: Any) -> dict[str, Any]:
+    return {"area_low": area, "actual_low": actual, "calm_clear": 0, **kw}
+
+
+def test_a_lighter_answer_from_the_learned_low_shows_the_area_answer_too() -> None:
+    s = settings()
+    # 25 nights exact and 7 far too warm: the middle miss is 0, not the average of -4.4
+    odd = [scored(30, 30)] * 25 + [scored(30, 50)] * 7
+    assert predict.yard_offset(False, odd, s) == (0.0, "middle of 32 similar nights")
+    # the yard really runs 5 warmer: 32 by the area forecast is 37 in the yard
+    evening = date(2020, 12, 13)
+    hours = [hour(local(2020, 12, 13, 19) + k * 3600, 32 if k == 9 else 41) for k in range(13)]
+    now = local(2020, 12, 13, 16)
+    p = predict.predict_night(evening, hours, {}, [scored(30, 35)] * 32, s, now)
+    assert p["yard_low"] == 37.0 and p["area_low"] == 32 and p["correction_lighter"]
+    assert [g["garment"] for g in p["blankets_area"]] == ["no blankets", "no blankets"]
+    assert p["blankets"] == p["blankets_area_low"] and p["blankets"][0]["garment"] == "200 g"
+    assert (p["frost_yard_low"], p["frost"], p["blanket_basis"]) == ("none", "likely", 32)
+    warned = predict.yard_warnings(p, {}, None, None, None, {"last_ok_ts": now}, now, s)
+    assert [w["text"] for w in warned] == ["Frost likely tonight, area low 32°"]
+    # a yard that runs colder only makes the advice heavier: nothing more to show
+    p = predict.predict_night(evening, hours, {}, [scored(30, 26)] * 32, s, now)
+    assert p["yard_low"] == 28.0 and p["frost"] == "hard_freeze"
+    assert p["correction_lighter"] is False and p["blankets_area_low"] is None
+
+
+def test_old_forecasts_and_nights_with_gaps_are_not_learned_from(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s = settings()
+    now = local(2020, 12, 13, 16, 5)
+    body = json.dumps({"updated": now, "periods": [hour(now // 3600 * 3600 + k * 3600, 34)
+                                                   for k in range(20)]})  # fmt: skip
+    forecast.save("hourly", "u", now - 13 * 3600, 200, body, True)
+    forecast.update_scorecard(s, now)
+    with read_conn() as conn:
+        assert conn.execute(night_score.select()).first() is None  # over 12 h old: no prediction
+    forecast.save("hourly", "u", now, 200, body, True)
+    forecast.update_scorecard(s, now)
+    with write_conn() as conn:
+        row = dict(conn.execute(night_score.select()).mappings().one())
+        assert row["evening"] == "2020-12-13" and row["forecast_hours"] == 13
+        conn.execute(night_score.update().values(actual_low=30.0, coverage=0.99))
+        for day, change in enumerate(
+            [{"coverage": 0.99}, {"coverage": 0.842}, {"coverage": 0.99, "forecast_hours": 9}]
+        ):  # whole; 2 hours of readings missing; 4 hours of forecast missing
+            conn.execute(night_score.insert().values(
+                {**row, "evening": f"2020-12-0{day + 6}", "actual_low": 30.0, **change}
+            ))  # fmt: skip
+        learned = [h["evening"] for h in predict.history(conn, date(2020, 12, 20))]
+    assert learned == ["2020-12-06", "2020-12-13"]
+
+
+def test_a_shown_number_never_contradicts_the_advice_beside_it() -> None:
+    s = settings()
+    low = [predict.shown(v, s) for v in (36.4, 36.04, 36.0, 28.5, 28.3, 34.9, 41.5)]
+    assert low == ["36.4", "36.1", "36", "29", "28.3", "34.9", "42"]
+    assert [predict.shown(v, s) for v in (19.96, 20.4, 36.4, 34.6)] == [
+        "19.9",
+        "20",
+        "36.4",
+        "34.6",
+    ]
+    # 25 degrees with 4 mph feels like 19.99...: the under-20 blanket, so never "20"
+    evening = date(2020, 12, 13)
+    hours = [hour(local(2020, 12, 13, 19) + k * 3600, 25, wind=4) for k in range(13)]
+    p = predict.predict_night(evening, hours, {}, [], s, local(2020, 12, 13, 16))
+    assert p["blankets"][0]["garment"] == "300 g"
+    assert p["coldest_feels"] < 20 and float(p["shown"]["coldest_feels"]) < 20
+    # the warning (and so the dashboard notice) says the card's number
+    p = {"frost": "likely", "yard_low": 28.5, "in_progress": False}
+    warned = predict.yard_warnings(p, {}, None, None, None, {"last_ok_ts": 0}, 0, s)
+    assert warned[0]["text"] == "Frost likely tonight, low 29°"
 
 
 def test_frost_risk_levels() -> None:
@@ -197,8 +272,119 @@ def test_old_and_unavailable_forecasts_are_never_shown_as_current(
             ts=fetched, url="u", kind="hourly", status=200, body=body))  # fmt: skip
     page = page_data(s, now)
     assert page["forecast"]["state"]["state"] == "unavailable"
-    assert page["forecast"]["hourly"] == [] and page["tonight"] is None
+    assert page["forecast"]["hourly"] == [] and page["tonight"]["unknown_reason"] == "no forecast"
     assert page["ticker"]["lines"][0] == "FORECAST UNAVAILABLE SINCE 2 AM"
+    later = page_data(s, now + 86400)["ticker"]["lines"][0]  # over a day: with the date
+    assert later == "FORECAST UNAVAILABLE SINCE 2 AM DEC 13"
+
+
+def test_a_station_silent_for_over_a_day_is_named_with_its_date() -> None:
+    s, heard = settings(), local(2020, 12, 13, 19, 35)
+    for now, words in ((heard + 3600, "since 7:35 PM"), (heard + 90000, "since 7:35 PM Dec 13")):
+        got = predict.yard_warnings(None, {}, None, None, None, {"last_ok_ts": heard}, now, s)
+        assert [w["text"] for w in got] == [f"Station not heard {words}"]
+
+
+# ---- a night that is not known ----
+
+W0 = local(2020, 12, 13, 19)  # 7 pm; the night's 13 hours follow
+
+
+def store(ts: int, temps: dict[int, float], wind: float = 2.0, first: int = 0) -> None:
+    """One stored hourly forecast for the night: 44 degrees but for ``temps`` (hour -> °F)."""
+    periods = [
+        {**hour(W0 + k * 3600, temps.get(k, 44.0), wind=wind), "wind_dir": "SW"}
+        for k in range(first, 16)
+    ]
+    forecast.save("hourly", "u", ts, 200, json.dumps({"updated": ts, "periods": periods}), True)
+
+
+def measure(start: int, end: int, temp: float) -> None:
+    with write_conn() as conn:
+        for t in range(start, end, 300):
+            conn.execute(raw_reading.insert().values(
+                ts=t, payload="{}", flags="{}",
+                checked=json.dumps({"out_temp": temp, "feels_like": temp})))  # fmt: skip
+        conn.execute(collector_state.delete())
+        set_state(conn, "last_poll", {"ok_ts": end - 60})
+
+
+def test_no_forecast_at_night_is_not_known_never_no_blankets() -> None:
+    s = settings()
+    now = W0 + 3600
+    store(now - 13 * 3600, {9: 25.0})  # 25 degrees at 4 am, in a forecast too old to use
+    measure(now - 7200, now, 46.0)
+    page = page_data(s, now)
+    t = page["tonight"]
+    assert t["known"] is False and t["unknown_reason"] == "no forecast"
+    assert all(t[k] is None for k in ("blankets", "blankets_area", "frost", "frost_word"))
+    assert all(t[k] is None for k in ("yard_low", "area_low", "coldest_feels", "blanket_basis"))
+    assert t["known_low"] == 46.0 and t["frost_at_least"] is None
+    assert [g["garment"] for g in t["blankets_at_least"]] == [None, None]
+    # the station then measures a hard freeze: said as "at least", warned of, and on the notice
+    later = now + 5 * 3600
+    measure(now, later, 26.0)
+    page = page_data(s, later)
+    t = page["tonight"]
+    assert t["known"] is False and t["frost"] is None and t["blankets"] is None
+    assert t["frost_at_least"] == "hard_freeze"
+    assert [g["garment"] for g in t["blankets_at_least"]] == ["200 g", "sheet"]
+    assert notice.notice_state(page, later, s)["text"] == "Hard freeze this night, low 26° or lower"
+
+
+def test_known_only_when_every_hour_has_a_reading_or_a_whole_forecast_hour() -> None:
+    s = settings()
+    evening = date(2020, 12, 13)
+    hours = [hour(W0 + k * 3600, 44.0) for k in range(13)]
+    readings = [(t, 44.0, 44.0) for t in range(W0, W0 + 6 * 3600, 300)]
+
+    def why(hours: list[dict[str, Any]], now: int = W0 - 3600, seen: Any = ()) -> str | None:
+        p = predict.predict_night(evening, hours, {}, [], s, now, seen)
+        assert p["known"] is (p["unknown_reason"] is None) is (p["blankets"] is not None)
+        reason: str | None = p["unknown_reason"]
+        return reason
+
+    assert why(hours) is None
+    assert why(hours[:4]) == why(hours[:5] + hours[6:]) == "forecast is missing some hours"
+    assert why([{**h, "temp": None} for h in hours]) == "no forecast"
+    no_wind = [*hours[:8], {**hours[8], "wind": None}, *hours[9:]]
+    assert why(no_wind) == "forecast has no wind"
+    assert why([{**h, "temp": 51.0, "wind": None} for h in hours]) is None  # no chill above 50
+    # six hours measured, then the forecast from there on; without the readings it has a hole
+    assert why(hours[6:], W0 + 6 * 3600, readings) is None
+    assert why(hours[6:], W0 + 6 * 3600) == "station readings are missing"
+    assert why([], W0 + 6 * 3600, readings) == "no forecast"
+
+
+def test_a_cold_hour_forecast_while_the_station_was_silent_is_kept() -> None:
+    s = settings()
+    now = W0 + 8 * 3600 + 600  # 3:10 am; the station stopped at 11 pm, 19 degrees was for 1 am
+    store(W0 - 7200, {6: 19.0})
+    store(now - 300, {}, first=8)  # the newest forecast starts at 3 am
+    measure(W0, W0 + 4 * 3600, 42.0)
+    t = page_data(s, now)["tonight"]
+    assert t["known"] and t["yard_low"] == 19.0 and t["frost"] == "hard_freeze"
+    assert [g["garment"] for g in t["blankets"]] == ["300 g", "200 g"]
+
+
+def test_old_gust_and_sky_data_are_ignored_while_the_hourly_forecast_is_fresh() -> None:
+    s = settings()
+    now = W0 - 3 * 3600
+    ahead = {str(now + k * 3600): 45.0 for k in range(20)}
+    periods = [{**hour(now + k * 3600, 50.0), "wind_dir": "SW"} for k in range(20)]
+    forecast.save("hourly", "u", now, 200, json.dumps({"updated": now, "periods": periods}), True)
+    grid = json.dumps({"sky": {k: 0.0 for k in ahead}, "gust": ahead})
+    forecast.save("grid", "u", now - 13 * 3600, 200, grid, True)
+    page = page_data(s, now)
+    assert page["forecast"]["state"]["state"] == "ok"
+    assert "wind_forecast" not in [w["key"] for w in page["yard_warnings"]]
+    assert page["forecast"]["hourly"][0]["gust"] is None and page["tonight"]["sky"] is None
+    forecast.update_scorecard(s, now)
+    with read_conn() as conn:
+        assert conn.execute(night_score.select()).mappings().one()["evening_sky"] is None
+    forecast.save("grid", "u", now - 11 * 3600, 200, grid, True)
+    page = page_data(s, now)
+    assert "wind_forecast" in [w["key"] for w in page["yard_warnings"]]
 
 
 def test_moon_phase_on_two_known_dates() -> None:
@@ -229,7 +415,7 @@ def test_ticker_lines() -> None:
     ]
     ok = {"state": "ok"}
     normal = predict.ticker_lines([], frost, calm, ok, s)
-    assert normal == {"storm": False, "lines": [
+    assert normal == {"storm": False, "ends": [], "lines": [
         "NO RAIN EXPECTED NEXT 12 HOURS", "YOUR YARD: FROST LIKELY TONIGHT, LOW 29°"]}  # fmt: skip
     # an area figure (no yard correction learned): worded as the area forecast, box and ticker
     night = {"frost": "hard_freeze", "yard_low": 21.0, "in_progress": False}
@@ -243,7 +429,8 @@ def test_ticker_lines() -> None:
     assert yard[0]["text"] == "Hard freeze tonight, low 21°" and "ticker" not in yard[0]
     alert = {"event": "Wind Advisory", "ends": local(2020, 12, 13, 18), "headline": "Gusts to 45"}
     storm = predict.ticker_lines([alert], [], calm, ok, s)
-    assert storm == {"storm": True, "lines": ["⚠ WIND ADVISORY UNTIL SUN 6:00 PM — GUSTS TO 45"]}
+    assert storm == {"storm": True, "ends": [alert["ends"]], "lines": [
+        "⚠ WIND ADVISORY UNTIL SUN 6:00 PM — GUSTS TO 45"]}  # fmt: skip
 
 
 def test_page_with_the_saved_forecast(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -273,6 +460,8 @@ def test_page_with_the_saved_forecast(monkeypatch: pytest.MonkeyPatch) -> None:
     assert page["tonight"]["evening"] == "2020-12-12" and page["tonight"]["in_progress"]
     assert page["moon"]["name"] and page["pollen"]["today"] is None
 
+    body = json.dumps(nws.parse_forecast(json.loads((FIXTURES / "nws_hourly.json").read_text())))
+    forecast.save("hourly", "u", local(2020, 12, 13, 16, 0), 200, body, True)
     forecast.update_scorecard(s, local(2020, 12, 13, 16, 30))
     with read_conn() as conn:
         row = conn.execute(night_score.select()).mappings().one()

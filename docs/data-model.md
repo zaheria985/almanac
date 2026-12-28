@@ -1,7 +1,7 @@
 # Data model
 
 One SQLite database, `almanac.db`, in the data folder. Every table that grows is kept forever
-(the spec's "permanent record"); the nightly backup keeps 14 checked copies. Times are whole
+(a permanent record); the nightly backup keeps checked copies of the last 14 days. Times are whole
 seconds since 1 Jan 1970 UTC ("epoch"); days are local calendar days in `ALMANAC_TZ` (for
 example America/Chicago), written `YYYY-MM-DD`. All stored values are in US units (°F, mph, inches,
 inHg), except vapour pressure deficit in kPa. The value names and units are listed in
@@ -14,8 +14,8 @@ inHg), except vapour pressure deficit in kPa. The value names and units are list
 | id | Row number |
 | ts | When Almanac read the gateway (epoch) |
 | payload | The gateway's answer, unchanged (JSON text) |
-| checked | The values Almanac took from it, in storage units, after calibration and the quality checks, plus rain since the previous reading and the derived values (dew point, wind chill, heat index, feels like). A value that failed a check is `null` here (JSON) |
-| flags | For each value left blank, why: `range: ...`, `spike: ...`, `stuck: ...`, `unknown unit ...`, or for rain `counter reset ...` (JSON) |
+| checked | The values Almanac took from it, in storage units, after calibration and the quality checks, plus rain since the previous reading and the derived values (dew point, wind chill, heat index, feels like). `rain_catchup` (and `bucket_rain_catchup`) is there only on the first reading after more than 10 minutes without one, when the counter had risen: that part of `rain` fell some time during the gap. A value that failed a check is `null` here (JSON) |
+| flags | For each value left blank, why: `range: ...`, `spike: ...`, `stuck: ...`, `unknown unit ...`, `blanked: ...` (taken out by hand), or for rain `counter reset ...` (JSON) |
 
 About 526,000 rows a year at one poll a minute.
 
@@ -29,6 +29,7 @@ About 526,000 rows a year at one poll a minute.
 | readings | How many polls fell in the interval (0 for imported hours) |
 | coverage_s | Seconds of the interval the readings stand for; below 300 means part of it was a gap |
 | out_temp ... gw_dewpoint | Time-weighted averages of each value over the interval |
+| extra_temp1 ... lightning_battery | The same for the three extra temperature channels, the battery voltages and the battery levels (after an upgrade, the time before it is filled in from the stored readings). Exactly 0 V is a gateway glitch and is left out |
 | wind_gust, rain_rate | The highest in the interval |
 | bucket_rain_rate | The WH40 tipping bucket's highest rain rate in the interval (a check on the piezo) |
 | lightning_count | The WH57's strikes-since-midnight counter: the highest in the interval |
@@ -54,8 +55,13 @@ An interval with no readings has no row: gaps stay gaps.
 | xsum, ysum | For wind_speed: the summed wind vector, giving the day's average direction |
 | max_dir | For wind_gust: the wind direction at the moment of the peak gust |
 
+`rain_catchup` and `bucket_rain_catchup` have a row only on days with such rain: `sum` is how much
+of the day's `rain` (it is already in it) arrived after a gap, `count` how many times, `max` and
+`max_ts` the largest and the reading it was counted at. Readings stored by the first public release carry
+no mark.
+
 Rebuilt for a day whenever new archive rows or imported hours land in it. Week, month, year and
-all-time figures will be computed from these rows (phase 2).
+all-time figures are computed from these rows.
 
 ## import_hourly: Home Assistant's hourly statistics as imported
 
@@ -89,7 +95,7 @@ these rows when asked, not stored.
 | url | What was asked for |
 | kind | `hourly`, `daily` (day/night periods), `grid` (sky cover and gust per hour), `alerts`, `points` (the Weather Service point lookup), `air` (Open-Meteo air quality) |
 | status | The HTTP answer (200 is good; 0 means no answer) |
-| body | The answer in parsed, compact form (JSON text, almanac/nws.py), or the error |
+| body | The answer in parsed, compact form (JSON text, almanac/nws.py), or the error. A forecast whose temperatures are not numbers is stored as an error, never as good |
 
 Kept forever: it is the forecast archive the yard correction and scorecard learn from. About
 35,000 rows a year (hourly, daily, grid and air once an hour), about 34 KB an hour in all, so
@@ -102,15 +108,15 @@ written only when the answer changes.
 | --- | --- |
 | evening | The local date the night starts (the window is 7 pm that evening to 8 am the next day) |
 | window_start, window_end | The window (epoch) |
-| predicted_ts | When the prediction was written: the first forecast after 4 pm, never rewritten |
-| forecast_hours | Window hours the forecast covered |
+| predicted_ts | When the prediction was written: the first forecast after 4 pm that covers the whole night, never rewritten |
+| forecast_hours | Window hours the forecast covered; a night it did not wholly cover is not learned from |
 | area_low | The Weather Service hourly forecast low for the window |
-| yard_low, feels_pred | The app's predicted yard low and coldest feels-like (the one the blankets used) |
+| yard_low, feels_pred | The app's predicted yard low and coldest feels-like (the one the blankets used: the colder of feels_area and feels_yard) |
 | feels_area, feels_yard, wind_ratio | Coldest feels-like with the forecast (area) wind and with the wind scaled to the yard, and the yard wind ratio in use (blank while none) |
 | offset, calm_clear | Degrees taken off, and whether the night was forecast calm and clear |
 | evening_wind, evening_sky, evening_dewpoint, evening_humidity | The forecast conditions that night (for grouping similar nights) |
 | actual_low, actual_low_ts, actual_feels | What the station measured, filled in after the window ends |
-| coverage | Share of the window the station's readings cover; nights under 0.8 are not learned from |
+| coverage | Share of the window the station's readings cover; nights with more than half an hour missing are not learned from |
 | scored_ts | When it was scored |
 
 One row a night, kept forever.
@@ -120,14 +126,16 @@ One row a night, kept forever.
 | key | Holds |
 | --- | --- |
 | rain | The last rain counter value and its time, so a restart loses no rain |
-| qc | Per value: the last accepted value and time (spike check), the last value and when it last changed (stuck check) |
+| qc | Per value: the last accepted value and time (spike check), the last value, when it last changed and when it last came (stuck check) |
 | archive_cursor | The start of the next 5-minute interval to write |
 | last_poll | Time of the last good poll, and the last error with its time |
+| blanked:ID | One `readings blank` by hand: its two times and every value it took out, for `readings undo`. Gone after the undo |
 
-## Lightning map strikes: memory only, no table
+## Lightning map strikes: area_strike and strike_hour
 
-Network strikes for the LIGHTNING card's map (Blitzortung, read from Home Assistant every 30 s)
-are held in memory for the last 60 minutes and lost on restart, which costs at most an hour of
-map. Each strike is stored only as miles east and north of home (0.1 mi), its time, and the Home
-Assistant entity id; no strike coordinates are kept. The card's numbers stay the WH57 rows in
-`raw_reading` / `archive`.
+Network strikes (Blitzortung, from Home Assistant) are held in memory for an hour for the LIGHTNING
+card's map and kept forever for the history pages. area_strike has one row per
+strike within 60 miles: its time and the miles east and north of home (0.1 mi); no strike
+coordinates are kept. strike_hour has one row for each hour in which the feed was heard, so an
+hour without strikes can be told from an hour without the feed. The card's numbers stay the WH57
+rows in the archive.

@@ -1,7 +1,7 @@
 """Derived values, each a small pure function with its published source named.
 
 Units are °F, mph and percent. A missing input gives None: a value Almanac cannot stand behind
-is left blank, never guessed (the design notes, Scope, rule 2). Formulas are implemented from the
+is left blank, never guessed. Formulas are implemented from the
 published references below; WeeWX (GPLv3) was read only to choose them, its code is not copied.
 """
 
@@ -72,7 +72,7 @@ def heat_index_f(t_f: float | None, rh: float | None) -> float | None:
 
 
 def feels_like_f(t_f: float | None, rh: float | None, v_mph: float | None) -> float | None:
-    """Feels like by the US Weather Service convention (the design notes, Calculations, Comfort):
+    """Feels like by the US Weather Service convention:
     wind chill when the air is at or below 50 °F and the wind is above 3 mph; heat index when the
     air is at or above 80 °F; otherwise the air temperature. Blank when the input that decides
     the branch is missing (wind when cold, humidity when hot)."""

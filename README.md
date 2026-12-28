@@ -7,6 +7,10 @@ named, published formulas, and serves two pages: a live weather page and a past-
 almanac. It adds the National Weather Service forecast and alerts, air quality, pollen, a radar
 map and, optionally, a lightning map and a horse-blanket guide.
 
+Tap a reading to see its history by day, week, month or year. During a severe weather warning the
+weather page switches to a storm display. A false reading can be taken out, and put back, with one
+command ([docs/operations.md](docs/operations.md)).
+
 ![The weather page with sample data](docs/screens/weather-desktop.png)
 
 <img src="docs/screens/weather-phone.png" alt="The weather page on a phone" width="280">
@@ -21,15 +25,15 @@ US units (°F, mph, inches). There is no metric or non-US support in this releas
   goes through the Ecowitt cloud) with a **WS90** outdoor array (temperature, humidity, wind,
   solar, UV, piezo rain).
 - Optional sensors it understands: **WH40** rain bucket, **WH57** lightning detector, **WN38**
-  black-globe thermometer (heat stress, WBGT), **WH25**-style indoor/pressure readings, and one
-  extra channel temperature sensor.
+  black-globe thermometer (heat stress, WBGT), **WH25**-style indoor/pressure readings, and up to
+  three extra channel temperature sensors.
 
 Other Ecowitt gateways that serve the same local live-data page may work but are untested.
 
 ## Quick start (Docker Compose)
 
 ```sh
-git clone <this repository> almanac
+git clone https://github.com/zaheria985/almanac.git
 cd almanac
 cp .env.example .env        # then edit .env: at least ALMANAC_TZ, ALMANAC_GATEWAY_URL,
                             # ALMANAC_LATITUDE, ALMANAC_LONGITUDE, ALMANAC_PLACE_NAME
@@ -51,7 +55,7 @@ uv sync
 ALMANAC_TZ=America/Chicago ALMANAC_GATEWAY_URL=http://192.0.2.10 uv run uvicorn almanac.main:app --port 8000
 ```
 
-(`.env` in the folder you start from is read too.) Tests and checks: `make test`.
+(A `.env` file in the folder you start from, here `server`, is read too.) Tests and checks: `make test`.
 
 ## Settings
 

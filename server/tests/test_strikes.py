@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from almanac import config, strikes
 from almanac.app import create_app
 
-HOME = (40.0, -90.0)  # a made-up home, not the real one
+HOME = (40.0, -90.0)  # a made-up home
 NOW = 1_800_000_000.0
 
 

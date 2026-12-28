@@ -1,13 +1,17 @@
+import json
 import time
 from datetime import date, datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
 
 from almanac import config, weather
+from almanac import page as page_module
 from almanac.app import create_app
 from almanac.db import set_state, write_conn
+from almanac.models import archive, daily_summary, raw_reading
 from almanac.page import page_data
 from almanac.store import store_reading
 
@@ -47,6 +51,21 @@ def test_today_low_and_high_start_at_local_midnight(monkeypatch: pytest.MonkeyPa
     assert (cur["today_low"], cur["today_high"]) == (38.0, 42.0)
     assert cur["today_high_ts"] == local(2020, 12, 11, 0, 30)
     assert cur["wind_dir_name"] == "E" and cur["raining"] is False
+
+
+def test_a_cold_night_counts_once_on_both_sides_of_midnight() -> None:
+    lows = [local(2020, 12, 10, 23), local(2020, 12, 11, 4), local(2020, 12, 12, 5)]
+    with write_conn() as conn:
+        for t in lows:
+            conn.execute(archive.insert().values(
+                ts=t, interval_s=300, source="station", readings=5, coverage_s=300.0,
+                out_temp=35.0))  # fmt: skip
+            conn.execute(daily_summary.insert().values(
+                day=datetime.fromtimestamp(t, CHICAGO).date().isoformat(), obs="out_temp",
+                source="station", min=35.0, min_ts=t, count=5))  # fmt: skip
+    past = page_data(config.get_settings(), local(2020, 12, 13, 12))["past"]["month"]
+    assert past["frost_nights"] == 2  # 10 to 11 December, and 11 to 12 December
+    assert past["frost_f"] == 36.0
 
 
 def test_pressure_trend_words() -> None:
@@ -125,6 +144,12 @@ def test_page_route_and_its_endpoints_answer() -> None:
     assert client.get("/api/v1/page/chart?range=2w").status_code == 422
 
 
+def test_the_top_of_the_page_has_a_way_to_the_past_pages() -> None:
+    text = TestClient(create_app()).get("/").text
+    top = text[text.index('id="h-temp"') : text.index('id="tbar"')]
+    assert 'href="/past"' in top and "Past weather" in top
+
+
 def test_chart_line_starts_at_the_window_and_extremes_sit_on_it() -> None:
     from almanac.archive import upsert_archive
     from almanac.page import chart_data
@@ -155,3 +180,60 @@ def test_frame_ancestors_header_carries_the_configured_origins(
     config.get_settings.cache_clear()
     csp = TestClient(create_app()).get("/weather").headers["content-security-policy"]
     assert csp == "frame-ancestors 'self' https://ha.example.com http://127.0.0.1:8123"
+
+
+def test_a_part_day_says_which_part_of_the_day_it_has() -> None:
+    settings = config.get_settings()
+    start, end = local(2020, 12, 10), local(2020, 12, 11)
+    seven = local(2020, 12, 10, 7)
+
+    def words(*spans: tuple[int, int]) -> str | None:
+        return page_module.part_day(spans, start, end, settings)
+
+    assert words((start, end)) is None and words() is None
+    assert words((seven, end)) == "from 7 AM only"
+    assert words((start, seven)) == "until 7 AM only"
+    assert words((start, seven), (seven + 1800, end)) is None  # half an hour: still a whole day
+    assert words((start, seven), (seven + 9000, end)) == "no readings 7 AM to 9:30 AM"
+    assert words((seven, seven + 7200)) == "7 AM to 9 AM only"
+
+
+def test_yesterday_names_a_part_day_and_rain_from_a_gap() -> None:
+    settings = config.get_settings()
+    seven, end = local(2020, 12, 10, 7), local(2020, 12, 11)
+    with write_conn() as conn:
+        for ts in range(seven, end, 300):
+            row = {"ts": ts, "interval_s": 300, "out_temp": 40.0, "coverage_s": 300}
+            conn.execute(archive.insert().values(source="station", readings=5, **row))
+        for obs, total in (("rain", 1.5), ("rain_catchup", 1.2)):
+            conn.execute(
+                daily_summary.insert().values(
+                    day="2020-12-10", obs=obs, count=1, sum=total, source="station"
+                )
+            )
+        reading = {"out_temp": 40.0, "rain": 0.3, "rain_catchup": 0.3}
+        conn.execute(
+            raw_reading.insert().values(
+                ts=end + 300, payload="{}", checked=json.dumps(reading), flags="{}"
+            )
+        )
+    page = page_data(settings, now=end + 600)
+    yesterday = page["past"]["yesterday"]
+    assert yesterday["part"] == "from 7 AM only"
+    assert (yesterday["rain"], yesterday["rain_catchup"]) == (1.5, 1.2)
+    assert page["rain"]["hour_catchup"] == 0.3
+
+
+def test_the_storm_radar_marks_home(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windy draws its marker at detailLat/detailLon, not at the map's middle."""
+    monkeypatch.setenv("ALMANAC_LATITUDE", "39.8")
+    monkeypatch.setenv("ALMANAC_LONGITUDE", "-89.65")
+    config.get_settings.cache_clear()
+    data = page_data(config.get_settings(), int(time.time()))
+    assert data["radar_marker_url"].startswith(data["radar_url"])
+    assert data["radar_marker_url"].endswith("&marker=true&detailLat=39.80&detailLon=-89.65")
+    assert "marker" not in data["radar_url"]
+    script = (Path(page_module.__file__).parent / "static" / "weather.js").read_text(
+        encoding="utf-8"
+    )
+    assert "f.src = P.radar_marker_url" in script

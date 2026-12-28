@@ -10,10 +10,11 @@
 <link rel="stylesheet" href="/static/past.css">
 </head>
 <body>
-<!-- Past weather: approved mockup almanac-past-weather-v1, eight tabs. Every
+<!-- Past weather: eight tabs, and All readings. Every
      card is tagged YOUR STATION or AREA HISTORY; nothing is blended. -->
 <nav class="tabs" id="tabs">
  <a class="back" href="/" id="back"><span class="mdi mdi-arrow-left"></span>Weather</a>
+ <a class="tab" href="#readings" data-tab="readings"><span class="mdi mdi-thermometer-lines"></span>All readings</a>
  <a class="tab" href="#today" data-tab="today"><span class="mdi mdi-chart-bell-curve-cumulative"></span>Today in context</a>
  <a class="tab" href="#day" data-tab="day"><span class="mdi mdi-calendar-search"></span>Any day</a>
  <a class="tab" href="#records" data-tab="records"><span class="mdi mdi-trophy-outline"></span>Records</a>
@@ -23,7 +24,28 @@
  <a class="tab" href="#normals" data-tab="normals"><span class="mdi mdi-sun-snowflake-variant"></span>Normals</a>
  <a class="tab" href="#station" data-tab="station"><span class="mdi mdi-access-point"></span>Station</a>
 </nav>
-<div class="hdr" id="hdr"><span class="mdi mdi-database-clock-outline" style="font-size:20px;color:#9aa0a6"></span><b id="h-count">&mdash;</b><span id="h-tags"></span><span class="q" id="h-place"></span></div>
+<div class="hdr" id="hdr"><span class="mdi mdi-database-clock-outline" style="font-size:20px;color:#9aa0a6"></span><b id="h-count">&mdash;</b><span id="h-tags"></span><span class="q" id="h-place"></span><span class="q" id="h-asof"></span></div>
+<div class="empty warn" id="load-err" hidden></div>
+
+<section data-v="readings">
+ <div id="rd-list"></div>
+ <div class="card" id="rd-one" hidden>
+  <div class="tophead">
+   <a class="rdback" href="#readings"><span class="mdi mdi-chevron-left"></span>All readings</a>
+   <span class="ctitle" style="padding:0"><span id="rd-tag" class="tag st">Your station</span></span>
+  </div>
+  <div class="rdnow"><span class="t" id="rd-name"></span><span class="v" id="rd-now"></span></div>
+  <div class="rdbar">
+   <span class="seg" id="rd-seg"><button type="button" data-r="24h">Day</button><button type="button" data-r="7d">Week</button><button type="button" data-r="30d">Month</button><button type="button" data-r="1y">Year</button></span>
+   <span class="picker rdstep"><button type="button" class="ar mdi mdi-chevron-left" id="rd-older" aria-label="Earlier"></button><span class="d" id="rd-when">&mdash;</span><button type="button" class="ar mdi mdi-chevron-right" id="rd-newer" aria-label="Later"></button></span>
+  </div>
+  <div id="rd-chart" class="chartbox"></div>
+  <div class="cap" id="rd-cap"></div>
+  <div class="rdstats" id="rd-stats"></div>
+  <div class="cap" id="rd-since"></div>
+  <div class="rdmore" id="rd-more"></div>
+ </div>
+</section>
 
 <section data-v="today">
  <div class="card">
@@ -77,6 +99,7 @@
   </div>
   <div id="ccal" class="chartbox"></div>
   <div id="ckey" class="chartbox" style="margin-top:6px"></div>
+  <div class="cap" id="ccal-cap"></div>
  </div>
 </section>
 
@@ -109,12 +132,18 @@
 
 <section data-v="station">
  <div class="g3">
-  <div class="card" id="st-sensors"></div>
+  <div>
+   <div class="card" id="st-sensors"></div>
+   <div class="card rc" id="st-rain"></div>
+  </div>
   <div class="card" id="st-score"></div>
   <div class="card" id="st-sources"></div>
  </div>
 </section>
 
+<div class="foot" hidden></div>
+
+<script src="/static/past-load.js"></script>
 <script src="/static/past.js"></script>
 </body>
 </html>

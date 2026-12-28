@@ -4,15 +4,23 @@ app keeps and shows. Pure functions; fetching lives in almanac/forecast.py.
 Only what the page and the yard predictions use is kept: per hour the temperature, rain chance,
 wind, humidity, dew point and condition words; per day/night period the same; from the raw grid
 the sky cover and wind gust per hour; and the active alerts with their official wording.
+
+The Weather Service has announced that temperature and windSpeed will change from ``46`` and
+``"5 to 10 mph"`` to ``{"unitCode": "wmoUnit:degF", "value": 46}``; both shapes are read, by unit.
 """
 
+import logging
+import math
 import re
 from datetime import datetime, timedelta
 from typing import Any
 
 from .formulas import c_to_f
 
+log = logging.getLogger("almanac.nws")
+
 KMH_TO_MPH = 0.621371
+TO_MPH = {"km_h-1": KMH_TO_MPH, "m_s-1": 2.236936, "mi_h-1": 1.0, "mph": 1.0}
 _DURATION = re.compile(r"P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?$")
 
 
@@ -24,10 +32,52 @@ def _val(obj: Any) -> Any:
     return obj.get("value") if isinstance(obj, dict) else obj
 
 
-def wind_mph(text: str | None) -> float | None:
-    """'10 mph' -> 10, '5 to 10 mph' -> 7.5 (the middle of the range)."""
-    if not text:
+def is_number(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _number(obj: Any) -> float | None:
+    """A plain number or a {"value": number}; anything else is missing."""
+    value = _val(obj)
+    return value if is_number(value) else None
+
+
+def _unit(obj: dict[str, Any]) -> str:
+    """'wmoUnit:degF' -> 'degF'."""
+    return str(obj.get("unitCode") or "").rsplit(":", 1)[-1]
+
+
+def temp_f(obj: Any, unit: str | None = "F") -> float | None:
+    """A temperature in °F: a number in ``unit`` (F or C), or an object with its own unitCode.
+    None when there is no number; ValueError for a unit that is not known."""
+    value = _number(obj)
+    if value is None:
         return None
+    if isinstance(obj, dict):
+        unit = _unit(obj) or unit
+    if unit in ("F", "degF"):
+        return value
+    if unit in ("C", "degC"):
+        return round(c_to_f(float(value)), 1)
+    raise ValueError(f"unknown temperature unit {unit!r}")
+
+
+def wind_mph(wind: Any) -> float | None:
+    """'10 mph' -> 10, '5 to 10 mph' -> 7.5 (the middle of the range), or an object with its own
+    unitCode and a value or a minValue and maxValue. ValueError for a unit that is not known."""
+    if isinstance(wind, dict):
+        found = [_number(wind.get("value"))]
+        if found[0] is None:
+            found = [_number(wind.get("minValue")), _number(wind.get("maxValue"))]
+        values = [v for v in found if v is not None]
+        if not values:
+            return None
+        if _unit(wind) not in TO_MPH:
+            raise ValueError(f"unknown wind unit {wind.get('unitCode')!r}")
+        return round(sum(values) / len(values) * TO_MPH[_unit(wind)], 1)
+    if wind is not None and not isinstance(wind, str):
+        raise ValueError(f"wind speed without a unit: {wind!r}")
+    text = wind or ""
     nums = [float(n) for n in re.findall(r"\d+(?:\.\d+)?", text)]
     if not nums:
         return None
@@ -37,6 +87,9 @@ def wind_mph(text: str | None) -> float | None:
 def parse_points(body: dict[str, Any]) -> dict[str, Any]:
     p = body["properties"]
     rel = (p.get("relativeLocation") or {}).get("properties") or {}
+    for name in ("forecast", "forecastHourly", "forecastGridData"):
+        if not str(p.get(name) or "").startswith("https://"):
+            raise ValueError(f"no {name} address in the answer")
     return {
         "forecast": p["forecast"],
         "hourly": p["forecastHourly"],
@@ -47,18 +100,21 @@ def parse_points(body: dict[str, Any]) -> dict[str, Any]:
 
 
 def _period(p: dict[str, Any]) -> dict[str, Any]:
-    dew = _val(p.get("dewpoint"))
+    temp = temp_f(p.get("temperature"), p.get("temperatureUnit") or "F")
+    if temp is None:  # a forecast without it is no use: refused, so the last good one stays
+        raise ValueError(f"temperature is not a number: {p.get('temperature')!r}")
+    dew = temp_f(p.get("dewpoint"), "C")
     return {
         "start": _ts(p["startTime"]),
         "end": _ts(p["endTime"]),
         "name": p.get("name") or "",
         "day": bool(p.get("isDaytime")),
-        "temp": p.get("temperature"),
-        "pop": _val(p.get("probabilityOfPrecipitation")) or 0,
+        "temp": temp,
+        "pop": _number(p.get("probabilityOfPrecipitation")) or 0,
         "wind": wind_mph(p.get("windSpeed")),
         "wind_dir": p.get("windDirection") or None,
-        "rh": _val(p.get("relativeHumidity")),
-        "dewpoint": None if dew is None else round(c_to_f(float(dew)), 1),
+        "rh": _number(p.get("relativeHumidity")),
+        "dewpoint": None if dew is None else round(dew, 1),
         "short": p.get("shortForecast") or "",
     }
 
@@ -73,6 +129,21 @@ def parse_forecast(body: dict[str, Any]) -> dict[str, Any]:
         "updated": _ts(p["updateTime"]) if p.get("updateTime") else None,
         "periods": periods,
     }
+
+
+def usable(kind: str, body: Any) -> bool:
+    """Whether a stored answer can be shown. An older release could store a forecast
+    whose temperatures were not numbers; read back, it would take the whole page down."""
+    if kind not in ("hourly", "daily"):
+        return True
+    try:
+        return all(
+            is_number(p["temp"])
+            and all(p.get(k) is None or is_number(p[k]) for k in ("wind", "pop", "rh", "dewpoint"))
+            for p in body["periods"]
+        )
+    except (KeyError, TypeError, AttributeError):
+        return False
 
 
 def _duration_s(text: str) -> int:
@@ -110,29 +181,49 @@ def parse_grid(body: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _alert(feature: dict[str, Any]) -> dict[str, Any]:
+    p = feature["properties"]
+    ends = p.get("ends") or p.get("expires")
+    return {
+        "id": p.get("id") or feature.get("id"),
+        "event": p.get("event") or "Alert",
+        "severity": p.get("severity"),
+        "status": p.get("status"),
+        # earlier versions of the same alert (an update gets a new id)
+        "references": [r["identifier"] for r in p.get("references") or [] if r.get("identifier")],
+        "headline": p.get("headline"),
+        "description": p.get("description"),
+        "instruction": p.get("instruction"),
+        "area": p.get("areaDesc"),
+        "onset": _ts(p["onset"]) if p.get("onset") else None,
+        "ends": _ts(ends) if ends else None,
+    }
+
+
 def parse_alerts(body: dict[str, Any]) -> list[dict[str, Any]]:
+    """The alerts in an answer. Only an empty list means "no alerts": an answer without a list,
+    or with nothing readable in it, raises, so the alerts already known stay. One unreadable
+    alert is left out and logged, and the others are kept. Tests, drills and the like (a status
+    other than Actual) and Cancel messages are not warnings in force: they are left out too."""
+    features = body.get("features")
+    if not isinstance(features, list):
+        raise ValueError("no list of alerts in the answer")
     out = []
-    for f in body.get("features", []):
-        p = f.get("properties", {})
-        ends = p.get("ends") or p.get("expires")
-        out.append(
-            {
-                "id": p.get("id") or f.get("id"),
-                "event": p.get("event") or "Alert",
-                "severity": p.get("severity"),
-                "status": p.get("status"),
-                # earlier versions of the same alert (an update gets a new id)
-                "references": [
-                    r["identifier"] for r in p.get("references") or [] if r.get("identifier")
-                ],
-                "headline": p.get("headline"),
-                "description": p.get("description"),
-                "instruction": p.get("instruction"),
-                "area": p.get("areaDesc"),
-                "onset": _ts(p["onset"]) if p.get("onset") else None,
-                "ends": _ts(ends) if ends else None,
-            }
-        )
+    unreadable = 0
+    for f in features:
+        try:
+            alert = _alert(f)
+            if (alert["status"] or "Actual") != "Actual":
+                log.info("alert left out, status %s: %s", alert["status"], alert["event"])
+            elif f["properties"].get("messageType") == "Cancel":
+                log.info("alert left out, a cancel message: %s", alert["event"])
+            else:
+                out.append(alert)
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            unreadable += 1
+            log.warning("alert left out, not readable (%s: %s): %.300s", type(exc).__name__, exc, f)
+    if unreadable and not out:
+        raise ValueError(f"{unreadable} alerts in the answer could not be read, and no other")
     return out
 
 

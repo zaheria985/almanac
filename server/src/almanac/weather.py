@@ -1,4 +1,4 @@
-"""The numbers behind the weather page (the design notes, Displays; approved mockup v9).
+"""The numbers behind the weather page.
 
 Pure functions over stored readings, so each rule can be tested on its own; the page endpoint
 in almanac/page.py reads the database and hands the rows in. Every value is measured by the
@@ -15,12 +15,12 @@ COMPASS = (
     "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
     "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW",
 )  # fmt: skip
-SPEED_BANDS = (5.0, 10.0, 20.0)  # mph: 0-5, 5-10, 10-20, 20+ (the mockup's legend)
+SPEED_BANDS = (5.0, 10.0, 20.0)  # mph: 0-5, 5-10, 10-20, 20+ (the legend)
 PRESSURE_STEADY = 0.02  # inHg in 3 h; below this the trend is "steady"
 PRESSURE_FAST = 0.06  # inHg in 3 h; at or above this "rising fast" / "falling fast"
 SUNSHINE_FRACTION = 0.75  # sunshine = measured radiation above this share of the clear sky
 SUNSHINE_FLOOR = 20.0  # W/m²; clear-sky values below this (sun on the horizon) never count
-FROST_F = 36.0  # a frost night: low at or below 36 °F (DESIGN.md, Seasons and growing)
+FROST_F = 36.0  # a frost night: low at or below 36 °F
 SOLAR_CONSTANT = 1361.0  # W/m²
 
 Point = tuple[int, float | None]
@@ -69,7 +69,7 @@ def per_hour_change(points: Sequence[Point], now: int) -> float | None:
 
 
 def pressure_trend(points: Sequence[Point], now: int) -> dict[str, object] | None:
-    """Change of pressure over 3 hours, as a word and an arrow (DESIGN.md, Pressure trend)."""
+    """Change of pressure over 3 hours, as a word and an arrow."""
     found = change_over(points, now, span=3 * 3600, window=1800)
     if found is None:
         return None
@@ -189,8 +189,8 @@ def sunshine_hours(
     pressure_ratio: float = 1.0,
     cap: int = 150,
 ) -> float | None:
-    """Hours when measured radiation was above SUNSHINE_FRACTION of the clear-sky maximum
-    (DESIGN.md, Sunshine hours). Each reading stands for the time to the next, at most ``cap``
+    """Hours when measured radiation was above SUNSHINE_FRACTION of the clear-sky maximum.
+    Each reading stands for the time to the next, at most ``cap``
     seconds. None when there are no radiation readings."""
     pts = _present(readings)
     if not pts:

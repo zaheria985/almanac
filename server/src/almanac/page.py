@@ -1,4 +1,4 @@
-"""The weather page (approved mockup v9) and the two small read-only JSON
+"""The weather page and the two small read-only JSON
 endpoints that feed it: /api/v1/page (everything on the page) and /api/v1/page/chart (the
 temperature and humidity chart for one range).
 
@@ -6,6 +6,7 @@ The page itself is plain HTML, CSS and JavaScript in almanac/static, served as-i
 step). It may be framed by Home Assistant (frame-ancestors).
 """
 
+import asyncio
 import hmac
 import itertools
 import json
@@ -22,7 +23,19 @@ from sqlalchemy import func, select
 from sqlalchemy.engine import Connection
 
 from . import archive as archive_mod
-from . import area, forecast, moon, notice, nws, pollen, predict, special, strikes, weather
+from . import (
+    area,
+    collector,
+    forecast,
+    moon,
+    notice,
+    nws,
+    pollen,
+    predict,
+    special,
+    strikes,
+    weather,
+)
 from .config import Settings
 from .db import get_state, read_conn
 from .models import archive, daily_summary, import_hourly, raw_reading
@@ -137,6 +150,35 @@ def _normals_for(settings: Settings, today: date) -> dict[str, Any] | None:
     }
 
 
+def frost_nights(
+    conn: Connection, days: dict[str, Any], today: dict[str, Any], start: int, settings: Settings
+) -> int:
+    """Nights (noon to noon) since ``start`` with a temperature at or below FROST_F: from the
+    archive, Home Assistant's hourly lows and the days' own lows. By night, not by day: one cold
+    night has a low on both sides of midnight."""
+    cold = list(
+        conn.execute(
+            select(archive.c.ts).where(archive.c.ts >= start, archive.c.out_temp <= weather.FROST_F)
+        ).scalars()
+    )
+    cold += conn.execute(
+        select(import_hourly.c.hour_ts).where(
+            import_hourly.c.obs == "out_temp",
+            import_hourly.c.hour_ts >= start,
+            import_hourly.c.min <= weather.FROST_F,
+        )
+    ).scalars()
+    lows = [
+        (v["out_temp"]["min"], v["out_temp"]["min_ts"]) for v in days.values() if "out_temp" in v
+    ]
+    lows.append((today["low"], today["low_ts"]))
+    cold += [t for v, t in lows if v is not None and t is not None and v <= weather.FROST_F]
+    return len(
+        {(datetime.fromtimestamp(t, settings.zone) - timedelta(hours=12)).date()
+         for t in cold if t >= start}
+    )  # fmt: skip
+
+
 def _period_rain(
     days: dict[str, Any], first: date, today: date, today_rain: float | None
 ) -> float | None:
@@ -172,6 +214,97 @@ def lightning_part(cur: dict[str, Any], last_hour: Readings, stale: bool) -> dic
     }
 
 
+PART_DAY_GAP = 3600  # a day with a gap this long (seconds) is called a part day
+
+
+def part_day(
+    spans: Sequence[tuple[int, int]], start: int, end: int, settings: Settings
+) -> str | None:
+    """Which part of a day its figures come from, in a few words, or None for a whole day (and
+    for one with no readings at all). ``spans``: the (start, end) times with a temperature."""
+    if not spans:
+        return None
+    gaps, at = [], start
+    for a, b in [*sorted(spans), (end, end)]:
+        if a - at >= PART_DAY_GAP:
+            gaps.append((at, a))
+        at = max(at, b)
+    if not gaps:
+        return None
+    late, early = gaps[0][0] == start, gaps[-1][1] == end
+    first = predict._clock(gaps[0][1], settings)
+    last = predict._clock(gaps[-1][0], settings)
+    if len(gaps) == 1 and late:
+        return f"from {first} only"
+    if len(gaps) == 1 and early:
+        return f"until {last} only"
+    if len(gaps) == 1:
+        return f"no readings {last} to {first}"
+    if len(gaps) == 2 and late and early:
+        return f"{first} to {last} only"
+    return f"no readings for {round(sum(b - a for a, b in gaps) / 3600)} h of it"
+
+
+OUTDOOR = ("out_temp", "out_humidity", "wind_speed", "wind_gust")
+SILENT_WORDS = {  # stale.why -> the station warning's words
+    "outdoor": "Outdoor sensors not heard",
+    "temperature": "No outdoor temperature",
+    "saving": "Almanac cannot save readings",
+}
+
+
+def _last_outdoor(conn: Connection, readings: Readings, now: int) -> int | None:
+    """When the outdoor temperature was last read: from the readings at hand, else the archive
+    (to its 5 minutes)."""
+    for t, v in reversed(readings):
+        if v.get("out_temp") is not None:
+            return t
+    end = conn.execute(
+        select(func.max(archive.c.ts + archive.c.interval_s)).where(
+            archive.c.out_temp.is_not(None), archive.c.ts < now
+        )
+    ).scalar()
+    return None if end is None else min(int(end), now)
+
+
+def silence(
+    gateway_ok: int | None, outdoor: int | None, cur: dict[str, Any], now: int, settings: Settings
+) -> dict[str, Any]:
+    """The page's ``stale``: how old the outdoor temperature is, and when it is too old, ``why``:
+    ``station`` (the gateway does not answer), ``outdoor`` (it does, without its outdoor sensors),
+    ``temperature`` (only that value is missing), or ``saving`` (readings came but could not be
+    stored; set as soon as it happens). ``since`` is the time to show with it."""
+    if gateway_ok is None:
+        outdoor = None
+    elif outdoor is not None:
+        outdoor = min(outdoor, int(gateway_ok))
+    stale = weather.stale_state(outdoor, now, settings.stale_after)
+    since, why = outdoor, None
+    failing = getattr(getattr(collector, "saving", None), "failing_since", None)
+    if failing is not None:
+        since, why = int(failing), "saving"
+    elif weather.stale_state(gateway_ok, now, settings.stale_after)["stale"]:
+        why = "station"
+    elif stale["stale"]:
+        why = "outdoor" if all(cur.get(k) is None for k in OUTDOOR) else "temperature"
+    return {**stale, "why": why, "since": since if why else None, "gateway_ok_ts": gateway_ok}
+
+
+def _name_silence(outlook: dict[str, Any], why: str | None) -> None:
+    """The station warning in the page's own box and in the ticker says what is silent."""
+    words = SILENT_WORDS.get(why or "")
+    if words is None:
+        return
+    old = "Station not heard"
+    for w in outlook["yard_warnings"]:
+        if w["key"] == "station":
+            w["text"] = w["text"].replace(old, words)
+    lines = outlook["ticker"]["lines"]
+    lines[:] = [
+        s.replace(f"YOUR YARD: {old.upper()}", f"YOUR YARD: {words.upper()}") for s in lines
+    ]
+
+
 def page_data(settings: Settings, now: int | None = None, test: bool = False) -> dict[str, Any]:
     now = int(time.time()) if now is None else now
     with read_conn() as conn:  # station days start with the first outdoor readings
@@ -196,9 +329,18 @@ def page_data(settings: Settings, now: int | None = None, test: bool = False) ->
             conn,
             min(year_start, today - timedelta(days=31)),
             today,
-            ["rain", "out_temp", "wind_gust"],
+            ["rain", "rain_catchup", "out_temp", "wind_gust"],
         )
         lohi = _temp_extremes(conn, midnight, now)
+        day_before = weather.local_midnight(midnight - 1, zone)
+        spans = conn.execute(
+            select(archive.c.ts, archive.c.ts + archive.c.interval_s).where(
+                archive.c.ts >= day_before,
+                archive.c.ts < midnight,
+                archive.c.out_temp.is_not(None),
+            )
+        ).all()
+        outdoor_ts = _last_outdoor(conn, readings, now)
         first_raw = readings[0][0] if readings else now + 1
         earlier = {  # archive records before the first raw reading (imported hours, gaps)
             name: [p for p in _archive_points(conn, name, now - 4 * 3600, now) if p[0] < first_raw]
@@ -254,22 +396,17 @@ def page_data(settings: Settings, now: int | None = None, test: bool = False) ->
     yesterday = (today - timedelta(days=1)).isoformat()
     yd = days.get(yesterday, {})
     gust = yd.get("wind_gust", {})
-    frost = sum(
-        1
-        for k, v in days.items()
-        if month_start.isoformat() <= k < today.isoformat()
-        and "out_temp" in v
-        and v["out_temp"]["min"] is not None
-        and v["out_temp"]["min"] <= weather.FROST_F
-    )
-    if lohi["low"] is not None and float(lohi["low"]) <= weather.FROST_F:
-        frost += 1
+    month_ts = int(datetime(today.year, today.month, 1, tzinfo=zone).timestamp())
+    with read_conn() as conn:
+        frost = frost_nights(conn, days, lohi, month_ts, settings)
     month_has_temps = (
         any("out_temp" in v for k, v in days.items() if k >= month_start.isoformat())
         or lohi["low"] is not None
     )
 
-    stale = weather.stale_state(last_poll.get("ok_ts"), now, settings.stale_after)
+    gateway_ts = last_poll.get("ok_ts", latest_ts)
+    stale = silence(gateway_ts, outdoor_ts, cur, now, settings)
+    silent = bool(stale["stale"]) and stale["why"] != "temperature"
     station_now = {
         "temp": cur.get("out_temp"),
         "dewpoint": cur.get("dewpoint"),
@@ -279,13 +416,14 @@ def page_data(settings: Settings, now: int | None = None, test: bool = False) ->
         "wbgt": cur.get("wbgt"),
         "humidity": cur.get("out_humidity"),
     }
-    if stale.get("stale"):  # a silent station raises only the station warning
+    if silent:  # a silent station raises only the station warning
         station_now = {}
     sums_all = {k: v["rain"]["sum"] for k, v in days.items() if "rain" in v}
     outlook = forecast_part(
         settings, now, station_now, max(gusts_hour) if gusts_hour else None,
-        dry_days(today, sums_all, rain_today), last_poll.get("ok_ts"), test,
+        dry_days(today, sums_all, rain_today), stale["last_ok_ts"], test,
     )  # fmt: skip
+    _name_silence(outlook, stale["why"])
     return {
         **outlook,
         "now": now,
@@ -295,6 +433,11 @@ def page_data(settings: Settings, now: int | None = None, test: bool = False) ->
         "radar_url": None
         if lat is None or lon is None
         else RADAR_URL.format(lat=f"{lat:.2f}", lon=f"{lon:.2f}"),
+        # Windy draws its marker at detailLat/detailLon; without them it fails ("Invalid LatLng")
+        "radar_marker_url": None
+        if lat is None or lon is None
+        else RADAR_URL.format(lat=f"{lat:.2f}", lon=f"{lon:.2f}")
+        + f"&marker=true&detailLat={lat:.2f}&detailLon={lon:.2f}",
         "streams": settings.streams,  # ALMANAC_STREAMS; empty: the links box is hidden
         "stale": stale,
         "reading_ts": latest_ts,
@@ -321,7 +464,8 @@ def page_data(settings: Settings, now: int | None = None, test: bool = False) ->
             "sunset_ts": sunset,
             "sunshine_h": sunshine,
             "rain_rate": cur.get("rain_rate"),
-            "raining": None if cur.get("rain_rate") is None else cur["rain_rate"] > 0,
+            # not known without a rain reading from now (the old one says nothing about now)
+            "raining": None if silent or cur.get("rain_rate") is None else cur["rain_rate"] > 0,
         },
         "last_hour": special.last_hour(last_hour, now),
         "wind": {
@@ -337,6 +481,7 @@ def page_data(settings: Settings, now: int | None = None, test: bool = False) ->
         },
         "rain": {
             "hour": _sum([v.get("rain") for _, v in last_hour]),
+            "hour_catchup": _sum([v.get("rain_catchup") for _, v in last_hour]),
             "today": rain_today,
             "event": cur.get("rain_event"),
             "week": _period_rain(days, week_start, today, rain_today),
@@ -344,18 +489,23 @@ def page_data(settings: Settings, now: int | None = None, test: bool = False) ->
             "year": _period_rain(days, year_start, today, rain_today),
             "bars": bars,
         },
-        "lightning": lightning_part(cur, last_hour, bool(stale.get("stale"))),
+        "lightning": lightning_part(cur, last_hour, silent and stale["why"] != "outdoor"),
         "past": {
             "yesterday": {
                 "high": yd.get("out_temp", {}).get("max"),
                 "low": yd.get("out_temp", {}).get("min"),
                 "rain": yd.get("rain", {}).get("sum"),
+                "rain_catchup": yd.get("rain_catchup", {}).get("sum"),
                 "gust": gust.get("max"),
                 "gust_dir_name": weather.compass_name(gust.get("max_dir")),
+                "part": part_day(
+                    [(int(a), int(b)) for a, b in spans], day_before, midnight, settings
+                ),
             },
             "month": {
                 "rain": _period_rain(days, month_start, today, rain_today),
                 "frost_nights": frost if month_has_temps else None,
+                "frost_f": weather.FROST_F,  # a frost night: this or below
             },
             "normal": _normals_for(settings, today),
         },
@@ -394,6 +544,7 @@ def forecast_part(
     moon and ticker. Old forecasts are shown with their age; past the unavailable limit no
     forecast numbers are sent at all."""
     zone = settings.zone
+    predict.keep_yard_wind(now, settings)
     with read_conn() as conn:
         status: dict[str, Any] = get_state(conn, "fetch_status") or {}
         hourly = forecast.latest(conn, "hourly")
@@ -423,17 +574,16 @@ def forecast_part(
         )
     usable = f_state["state"] != "unavailable" and hourly is not None
     periods = [h for h in hourly[1]["periods"] if h["end"] > now] if usable and hourly else []
+    if grid is not None and now - grid[0] > gone:
+        grid = None  # gusts and sky cover have their own fetch, which can fail alone
     sky: dict[str, float] = grid[1]["sky"] if usable and grid else {}
     gusts: dict[str, float] = grid[1]["gust"] if usable and grid else {}
     next12 = periods[:12]
 
-    tonight = predict.predict_night(
-        evening, periods, sky, hist, settings, now, measured, yard_wind
-    ) if (usable or measured) else None  # fmt: skip
-    if tonight is not None and not usable:
-        tonight["forecast_hours"] = 0
-    if tonight is not None:
-        tonight["yard_wind"]["measured_span"] = yard_wind.get("measured_span")
+    with read_conn() as conn:
+        hours = predict.night_hours(conn, periods, measured, window, now, settings)
+    tonight = predict.predict_night(evening, hours, sky, hist, settings, now, measured, yard_wind)
+    tonight["yard_wind"]["measured_span"] = yard_wind.get("measured_span")
 
     hourly_rows = []
     for i, h in enumerate(next12):
@@ -514,11 +664,11 @@ def forecast_part(
     pollen_part = pollen.page_part(pollen_rows, status, now, settings)
 
     warnings = predict.yard_warnings(
-        tonight if usable else None, station_now, gust_1h, forecast_gust, dry,
+        tonight, station_now, gust_1h, forecast_gust, dry,
         {"last_ok_ts": station_ok_ts}, now, settings,
     )  # fmt: skip
     ticker = predict.ticker_lines(
-        active_shown, warnings, next12 if usable else None, f_state, settings
+        active_shown, warnings, next12 if usable else None, f_state, settings, now
     )
     pollen_line = pollen.ticker_line(pollen_part)
     if pollen_line:  # after the rain outlook or the alerts, before the yard warnings
@@ -538,7 +688,7 @@ def forecast_part(
         "night_window": {
             "start_hour": settings.night_start_hour,
             "end_hour": settings.night_end_hour,
-            # thresholds the Tonight card must not round across (34.9 shows as 34.9, not 35)
+            # the blanket thresholds; how a figure is shown near one: predict.shown
             "limits": sorted({float(p[0]) for g in settings.blankets for p in g["below"]}),
         },
         "alerts": {"state": a_state, "active": active_shown},
@@ -711,15 +861,15 @@ def register(app: FastAPI, api: APIRouter, settings: Settings) -> None:
             body = await request.json()
         except ValueError:
             body = None
-        accepted = strikes.ingest(settings, body)
+        accepted = await asyncio.to_thread(strikes.ingest, settings, body)
         if accepted is None:
             return JSONResponse({"detail": "bad strikes body"}, status_code=400)
         return JSONResponse({"accepted": accepted})
 
     @api.get("/notice", tags=["page"])
-    def kitchen_notice() -> dict[str, Any]:
-        """The kitchen notice for Home Assistant: state none / yard / area, a few words for
-        each warning, its level and until-time (the design notes, Approved kitchen notice)."""
+    def dashboard_notice() -> dict[str, Any]:
+        """The dashboard notice for Home Assistant: state none / yard / area, a few words for
+        each warning, its level and until-time."""
         now = int(time.time())
         return notice.notice_state(page_data(settings, now), now, settings)
 

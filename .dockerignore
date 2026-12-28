@@ -1,8 +1,5 @@
 .git
-.gitea
-.kanikocfg
 docs
-deploy
 server/tests
 **/.venv
 **/__pycache__

@@ -8,7 +8,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Coroutine
 from contextlib import asynccontextmanager, suppress
 from datetime import date, datetime, timedelta
 from typing import Annotated, Any
@@ -57,32 +57,41 @@ def _parse_day(value: str, name: str) -> date:
 
 def create_app() -> FastAPI:
     settings = get_settings()
+    started = time.time()
+    loops: dict[str, asyncio.Task[None]] = {}
+
+    def start(name: str, loop: Coroutine[Any, Any, None]) -> None:
+        def ended(task: asyncio.Task[None]) -> None:
+            if not task.cancelled():
+                log.error("the %s loop ended: %r", name, task.exception())
+
+        loops[name] = asyncio.create_task(loop)
+        loops[name].add_done_callback(ended)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        tasks: list[asyncio.Task[None]] = []
         if settings.collector_enabled:
             if not settings.gateway_url:
                 log.error("ALMANAC_COLLECTOR=on but ALMANAC_GATEWAY_URL is empty: not polling")
             else:
-                tasks.append(asyncio.create_task(collector.run_forever(settings)))
+                start("station", collector.run_forever(settings))
         else:
             log.warning("collector is off (no ALMANAC_GATEWAY_URL): nothing is being recorded")
         if settings.forecast_enabled:
-            tasks.append(asyncio.create_task(forecast.run_forever(settings)))
+            start("forecast", forecast.run_forever(settings))
         if settings.pollen_place:
-            tasks.append(asyncio.create_task(pollen.run_forever(settings)))
+            start("pollen", pollen.run_forever(settings))
         if strikes.strikes_enabled(settings):
-            tasks.append(asyncio.create_task(strikes.run_forever(settings)))
+            start("strikes", strikes.run_forever(settings))
         if settings.area_refresh == "on":
-            tasks.append(asyncio.create_task(area.run_forever(settings)))
+            start("area", area.run_forever(settings))
         try:
             yield
         finally:
-            for task in tasks:
+            for task in loops.values():
                 task.cancel()
-            for task in tasks:
-                with suppress(asyncio.CancelledError):
+            for task in loops.values():
+                with suppress(asyncio.CancelledError, Exception):  # an ended loop is logged above
                     await task
 
     app = FastAPI(
@@ -107,9 +116,11 @@ def create_app() -> FastAPI:
 
     @api.get("/healthz", tags=["meta"])
     def healthz() -> JSONResponse:
-        """Database state and the age of the last good poll. A broken database answers 503
-        (the container's health check); a quiet gateway does not fail the check, it shows as
-        "stale" so the app is not restarted for a problem outside it."""
+        """Database state, the background loops and the age of the last saved reading.
+
+        503 fails the container's health check, so the app is restarted. Only for what a restart
+        can mend: a broken database, or a loop that has ended ("loop_ended"). A quiet gateway or
+        a full disk shows as "stale" with 200; "saving" says which of the two it is."""
         now = int(time.time())
         try:
             with read_conn() as conn:
@@ -122,10 +133,13 @@ def create_app() -> FastAPI:
             )
         ok_ts = last.get("ok_ts")
         age = None if ok_ts is None else now - int(ok_ts)
-        if not settings.collector_enabled:
+        ended = sorted(name for name, task in loops.items() if task.done())
+        if ended:
+            status = "loop_ended"
+        elif not settings.collector_enabled:
             status = "collector_off"
         elif age is None:
-            status = "waiting"
+            status = "waiting" if time.time() - started <= settings.stale_after else "stale"
         else:
             status = "ok" if age <= settings.stale_after else "stale"
         return JSONResponse(
@@ -139,7 +153,12 @@ def create_app() -> FastAPI:
                 "last_poll_age_s": age,
                 "last_error": last.get("error"),
                 "last_error_at": _iso(last.get("error_ts"), settings),
-            }
+                "loops": {n: "ended" if t.done() else "running" for n, t in loops.items()},
+                "saving": "failing" if collector.saving.failing_since else "ok",
+                "saving_failed_since": _iso(collector.saving.failing_since, settings),
+                "saving_error": collector.saving.error,
+            },
+            status_code=503 if ended else 200,
         )
 
     @api.get("/current", tags=["readings"])

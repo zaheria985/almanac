@@ -7,6 +7,8 @@ Create Date: 2026-12-17
 from alembic import op
 import sqlalchemy as sa
 
+from almanac.migrate import new_columns
+
 
 revision = '0005'
 down_revision = '0004'
@@ -18,7 +20,7 @@ _COLUMNS = ('bucket_rain_rate', 'lightning_count', 'lightning_distance', 'bucket
 
 def upgrade() -> None:
     with op.batch_alter_table('archive') as batch:
-        for name in _COLUMNS:
+        for name in new_columns(op.get_bind(), 'archive', _COLUMNS):
             batch.add_column(sa.Column(name, sa.Float(), nullable=True))
 
 

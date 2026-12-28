@@ -1,14 +1,12 @@
-"""The special (storm) display on the weather page (the design notes, The special weather display;
-mockup almanac-special-display-v2-desktop.png). Pure functions; page.py adds the result to
-/api/v1/page as ``special``.
+"""The special (storm) display on the weather page. Pure functions; page.py adds
+the result to /api/v1/page as ``special``.
 
-Which alerts switch the page (builder's choice; the spec says "a Weather Service
-warning" without a list): an active Weather Service alert for the home point whose event is a
-Warning or an Emergency (Tornado Warning, Severe Thunderstorm Warning, Flash Flood Warning,
-Winter Storm Warning, ...), or any alert the Weather Service rates Extreme. Watches, advisories
-and statements do not. It ends when no such alert is in force any more: the Weather Service
-stops listing it (checked every 5 minutes) or its end time passes. Yard warnings never switch
-it; they stay in their own labelled box.
+Which alerts switch the page (the choice made here): an active Weather Service alert for the
+home point whose event is a Warning or an Emergency (Tornado Warning, Severe Thunderstorm
+Warning, Flash Flood Warning, Winter Storm Warning, ...), or any alert the Weather Service rates
+Extreme. Watches, advisories and statements do not. It ends when no such alert is in force any
+more: the Weather Service stops listing it (checked every 5 minutes) or its end time passes.
+Yard warnings never switch it; they stay in their own labelled box.
 
 Test mode: only ``?storm=test`` on the page (sent on to the API as ``storm=test``) adds one
 sample alert, labelled "TEST - not a real alert" everywhere it shows. Nothing is sent anywhere:

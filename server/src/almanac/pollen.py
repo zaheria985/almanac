@@ -1,4 +1,4 @@
-"""Pollen from the Kleenex pollen forecast (the decision notes, Pollen).
+"""Pollen from the Kleenex pollen forecast.
 
 The same upstream page Home Assistant's Kleenex Pollen Radar integration reads for the United
 States (github.com/MarcoGos/kleenex_pollenradar, api.py, ``GetPollenContentNACity``): an HTML
@@ -23,7 +23,7 @@ from typing import Any
 import httpx
 
 from .config import Settings
-from .forecast import USER_AGENT, freshness, save
+from .forecast import USER_AGENT, freshness, save, save_failure
 
 log = logging.getLogger("almanac.pollen")
 
@@ -129,11 +129,15 @@ async def fetch(client: httpx.AsyncClient, settings: Settings, now: int | None =
         msg = f"{type(exc).__name__}: {exc}"
         if status == 200:  # answered, but not parsed: never stored as a good (200) row
             msg, status = f"HTTP 200, not parsed: {msg}", 0
-        await asyncio.to_thread(save, "pollen", URL, ts, status, msg, False)
+        await save_failure("pollen", URL, ts, status, msg)
         log.warning("pollen fetch failed: %s", msg[:200])
         return False
     body = json.dumps(parsed, separators=(",", ":"))
-    await asyncio.to_thread(save, "pollen", URL, ts, 200, body, True)
+    try:
+        await asyncio.to_thread(save, "pollen", URL, ts, 200, body, True)
+    except Exception as exc:  # a full disk or a locked database: try again later
+        log.warning("the pollen forecast could not be saved: %s", exc)
+        return False
     return True
 
 

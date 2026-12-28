@@ -1,12 +1,12 @@
-"""Lightning strike map: network strikes from Home Assistant's Blitzortung integration
-(the decision notes, Lightning map).
+"""Lightning strike map: network strikes from Home Assistant's Blitzortung integration.
 
 The integration (mrk-its/homeassistant-blitzortung) keeps one ``geo_location.*`` entity per
 strike, source ``blitzortung``, with ``latitude``/``longitude`` and ``publication_date``
 attributes, for its configured window. Almanac polls Home Assistant's REST API (GET
-/api/states, LAN only) about every 30 s and keeps the last hour of strikes IN MEMORY only (no
-table). Each strike is turned into an offset from home straight away (miles east and north,
-rounded to 0.1 mi), so no strike coordinates are kept, logged or served.
+/api/states, LAN only) about every 30 s and keeps the last hour of strikes in memory for the map;
+``keep`` stores them for the history pages (area_strike). Each strike is turned into an offset
+from home straight away (miles east and north, rounded to 0.1 mi), so no strike coordinates are
+kept, logged or served.
 
 Push mode (``ALMANAC_STRIKES=push``, no token): Home Assistant POSTs the strikes it holds to
 ``POST /api/v1/strikes/ingest`` after new strikes and at least every 2 minutes as a heartbeat;
@@ -26,8 +26,11 @@ from datetime import datetime
 from typing import Any
 
 import httpx
+from sqlalchemy.dialects.sqlite import insert
 
 from .config import Settings
+from .db import write_conn
+from .models import area_strike, strike_hour
 
 log = logging.getLogger("almanac.strikes")
 
@@ -134,6 +137,25 @@ class StrikeStore:
 STORE = StrikeStore()
 
 
+def keep(found: dict[str, Strike], now: float) -> None:
+    """Store the strikes that are served (within SHOW_MI), and that the feed was heard this hour.
+    A strike sent again is the same row. Never raises: the map goes on without the record."""
+    rows = [
+        {"ts": round(s.ts, 1), "east": s.east, "north": s.north}
+        for s in found.values()
+        if s.distance <= SHOW_MI
+    ]
+    try:
+        with write_conn() as conn:
+            conn.execute(
+                insert(strike_hour).on_conflict_do_nothing(), [{"hour_ts": int(now) // 3600 * 3600}]
+            )
+            if rows:
+                conn.execute(insert(area_strike).on_conflict_do_nothing(), rows)
+    except Exception as exc:
+        log.warning("strikes could not be saved: %s", type(exc).__name__)
+
+
 def strikes_enabled(settings: Settings) -> bool:
     """Whether the Home Assistant POLLER runs (never in push mode)."""
     ready = bool(settings.ha_url and settings.ha_token.get_secret_value() and home_of(settings))
@@ -193,6 +215,7 @@ def ingest(settings: Settings, body: Any, now: float | None = None) -> int | Non
     if found is None:
         return None
     STORE.merge(found, now)
+    keep(found, now)
     return len(found)
 
 
@@ -212,7 +235,9 @@ async def poll_once(
     except (httpx.HTTPError, ValueError) as exc:
         log.warning("strike poll failed: %s", type(exc).__name__)
         return False
-    STORE.merge(found, time.time() if now is None else now)
+    now = time.time() if now is None else now
+    STORE.merge(found, now)
+    await asyncio.to_thread(keep, found, now)
     return True
 
 

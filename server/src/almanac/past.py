@@ -1,10 +1,10 @@
-"""The past-weather page (approved mockup almanac-past-weather-v1, eight tabs) and its read-only
+"""The past-weather page (eight tabs) and its read-only
 JSON endpoints, /api/v1/past/<tab>.
 
-Every figure carries its source: "station" (YOUR STATION, from the station start date, the app's own
-tables) or "area" (AREA HISTORY, NOAA daily summaries, almanac/area.py). Nothing is blended:
-a day before the station started comes only from area history and says so; a station day with
-no readings is a gap, never filled from the area.
+Every figure carries its source: "station" (YOUR STATION, from the station start date,
+the app's own tables) or "area" (AREA HISTORY, NOAA daily summaries, almanac/area.py). Nothing
+is blended: a day before the station started comes only from area history and says so; a station
+day with no readings is a gap, never filled from the area.
 """
 
 import json
@@ -12,22 +12,25 @@ import statistics
 import time
 from datetime import date, datetime, timedelta
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from sqlalchemy import func, select, text
 from sqlalchemy.engine import Connection
 
-from . import area, forecast, predict, weather
+from . import area, forecast, history, predict, weather
 from .archive import day_bounds, local_day, with_station_start
 from .config import Settings
 from .db import get_state, read_conn
+from .fields import EXTRA_TEMPS
 from .models import archive, daily_summary, import_hourly, raw_reading
 from .page import STATIC_DIR
 
 DAY = 86400
 GDD_BASE = 50.0
 CHILL = (32.0, 45.0)
+PART_DAY = 0.9  # a finished day whose outdoor readings cover less of it than this is a part day
 TRENDS = ("24h", "7d", "30d", "ytd", "5y")
 
 
@@ -37,6 +40,14 @@ def _r(v: float | None, n: int = 1) -> float | None:
 
 def _today(settings: Settings, now: int) -> date:
     return datetime.fromtimestamp(now, settings.zone).date()
+
+
+def _years_back(day: date, years: int) -> date:
+    """The same date some years earlier; 29 Feb falls back to 28 Feb."""
+    try:
+        return day.replace(year=day.year - years)
+    except ValueError:
+        return day.replace(year=day.year - years, day=28)
 
 
 # ---------------------------------------------------------------- station helpers
@@ -50,13 +61,23 @@ def _started(settings: Settings) -> Settings:
 
 def station_days(conn: Connection, first: date, last: date) -> dict[str, dict[str, Any]]:
     """Per local day: high, low (+ times), rain, peak gust (+ direction), average humidity,
-    average wind, coldest feels-like, from the daily summaries. Only days that have readings."""
+    average wind, coldest feels-like, from the daily summaries. Only days that have readings.
+    ``covered_s``: the seconds its outdoor readings stand for. ``rain_catchup``: the part of its
+    rain that was counted after a gap and may have fallen the day before."""
     rows = conn.execute(
         select(daily_summary).where(
             daily_summary.c.day >= first.isoformat(),
             daily_summary.c.day <= last.isoformat(),
             daily_summary.c.obs.in_(
-                ["out_temp", "rain", "wind_gust", "out_humidity", "wind_speed", "feels_like"]
+                [
+                    "out_temp",
+                    "rain",
+                    "rain_catchup",
+                    "wind_gust",
+                    "out_humidity",
+                    "wind_speed",
+                    "feels_like",
+                ]
             ),
         )
     ).mappings()
@@ -71,8 +92,11 @@ def station_days(conn: Connection, first: date, last: date) -> dict[str, dict[st
             d.update(
                 high=r["max"], high_ts=r["max_ts"], low=r["min"], low_ts=r["min_ts"], avg=_r(avg)
             )
+            d["covered_s"] = round(r["sumtime"] or 0)
         elif o == "rain":
             d["rain"] = _r(r["sum"], 2)
+        elif o == "rain_catchup":
+            d["rain_catchup"] = _r(r["sum"], 2)
         elif o == "wind_gust":
             d.update(
                 gust=r["max"],
@@ -86,6 +110,20 @@ def station_days(conn: Connection, first: date, last: date) -> dict[str, dict[st
             d["wind"] = _r(avg)
         elif o == "feels_like":
             d.update(feels_min=r["min"], feels_min_ts=r["min_ts"])
+    return out
+
+
+def part_days(days: dict[str, dict[str, Any]], today: date, zone: ZoneInfo) -> list[dict[str, Any]]:
+    """The finished days with readings for under PART_DAY of the day, newest first: their high,
+    low and gust are only those of the hours that were read."""
+    out = []
+    for day in sorted(days, reverse=True):
+        if day >= today.isoformat() or "covered_s" not in days[day]:
+            continue
+        a, b = day_bounds(day, zone)
+        share = days[day]["covered_s"] / (b - a)
+        if share < PART_DAY:
+            out.append({"day": day, "coverage": round(share, 3)})
     return out
 
 
@@ -130,7 +168,7 @@ def header(conn: Connection, settings: Settings, now: int) -> dict[str, Any]:
 
 def diurnal(hour: float) -> float:
     """Share of the way from the day's low to its high at a local hour: 0 at 7 am, 1 at 3 pm,
-    easing back overnight (the shape the mockup uses to spread a daily high and low over the
+    easing back overnight (the shape used to spread a daily high and low over the
     day). Only for drawing the history band and the normal line."""
     import math
 
@@ -160,7 +198,9 @@ def context(settings: Settings, now: int | None = None) -> dict[str, Any]:
     )
     usable = hourly is not None and state["state"] != "unavailable"
     periods = [h for h in hourly[1]["periods"] if h["end"] > now] if usable and hourly else []
-    sky: dict[str, float] = grid[1]["sky"] if usable and grid else {}
+    # the sky cover has its own fetch, which can fail alone: too old for the page is not used
+    fresh = grid is not None and now - grid[0] <= settings.forecast_unavailable_after
+    sky: dict[str, float] = grid[1]["sky"] if usable and grid and fresh else {}
     offsets: dict[int, float] = {}
     for k in range(3):
         ev = evening + timedelta(days=k)
@@ -362,9 +402,10 @@ def records(settings: Settings, now: int | None = None) -> dict[str, Any]:
             key=lambda d: d["gust"],
             default=None,
         )
+        # rain counted after a gap may have fallen the day before: it does not make a record
         wet = max(
-            (d for d in sd.values() if d.get("rain") is not None),
-            key=lambda d: d["rain"],
+            (d for d in sd.values() if (d.get("rain") or 0.0) > d.get("rain_catchup", 0.0)),
+            key=lambda d: d["rain"] - d.get("rain_catchup", 0.0),
             default=None,
         )
         feels = min(
@@ -380,12 +421,19 @@ def records(settings: Settings, now: int | None = None) -> dict[str, Any]:
             "day": gust["day"],
             "dir_name": gust["gust_dir_name"],
         }
-        st["wettest"] = wet and {"value": wet["rain"], "day": wet["day"]}
+        st["wettest"] = wet and {
+            "value": _r(wet["rain"] - wet.get("rain_catchup", 0.0), 2),
+            "day": wet["day"],
+        }
         st["feels"] = feels and {
             "value": feels["feels_min"],
             "ts": feels["feels_min_ts"],
             "day": feels["day"],
         }
+        part = {p["day"] for p in part_days(sd, today, settings.zone)}
+        for key in ("high", "low", "gust", "wettest", "feels"):
+            if st[key]:
+                st[key]["part_day"] = st[key]["day"] in part
         spell = _station_dry_spell(sd)
         if spell:
             spell["going"] = spell["end"] == max(d for d, v in sd.items() if "rain" in v)
@@ -580,7 +628,7 @@ def trends(
             elif rng == "ytd":
                 first = date(today.year, 1, 1)
             else:
-                first = date(today.year - 5, today.month, today.day)
+                first = _years_back(today, 5)
             sd = station_days(conn, max(first, settings.start_day), today)
             prim = area.days(conn, settings.area_primary)
             days_out = []
@@ -618,6 +666,11 @@ def trends(
                 kind="days",
                 start=first.isoformat(),
                 end=today.isoformat(),
+                # the day to mark as the station's first; None when it is outside the range
+                station_starts=settings.start_day.isoformat()
+                if first <= settings.start_day <= today
+                else None,
+                part_days=part_days(sd, today, zone),
                 days=days_out,
                 area_station=area.station_name(settings, settings.area_primary),
             )
@@ -652,22 +705,22 @@ def calendar(settings: Settings, now: int | None = None) -> dict[str, Any]:
         prim = area.days(conn, settings.area_primary)
         sd = station_days(conn, settings.start_day, today)
     highs, rains = _year_arrays(prim, "tmax"), _year_arrays(prim, "prcp")
-    st_high: list[Any] = [None] * 366
-    st_rain: list[Any] = [None] * 366
-    for k, v in sd.items():
-        d = date.fromisoformat(k)
-        if d.year == today.year:
-            st_high[d.timetuple().tm_yday - 1] = v.get("high")
-            st_rain[d.timetuple().tm_yday - 1] = v.get("rain")
+    st_rows = [{"day": k, "high": v.get("high"), "rain": v.get("rain")} for k, v in sd.items()]
+    st_highs, st_rains = _year_arrays(st_rows, "high"), _year_arrays(st_rows, "rain")
+    empty: list[Any] = [None] * 366
+    st_years = [
+        {"year": y, "high": st_highs.get(y, empty), "rain": st_rains.get(y, empty)}
+        for y in sorted({*st_highs, today.year})
+    ]
     years = sorted(highs)
     return {
         "years": [{"year": y, "high": highs[y], "rain": rains.get(y)} for y in years],
         "station": {
-            "year": today.year,
-            "high": st_high,
-            "rain": st_rain,
+            **st_years[-1],  # this year; "years" has every year the station has days in
+            "years": st_years,
             "since": settings.start_day.isoformat(),
             "days": len(sd),
+            "part_days": part_days(sd, today, settings.zone),
         },
         "area_station": area.station_name(settings, settings.area_primary),
         "last_area_day": prim[-1]["day"] if prim else None,
@@ -744,6 +797,33 @@ def _gdd(hi: float | None, lo: float | None) -> float | None:
     return max(0.0, (hi + lo) / 2 - GDD_BASE)
 
 
+def frost_nights(conn: Connection, first: date, zone: ZoneInfo) -> int:
+    """Station nights (noon to noon, dated by their morning) from ``first`` with a temperature at
+    or below area.FROST: from the archive, Home Assistant's hourly lows and the days' own lows.
+    By night, not by day: one cold night has a low on both sides of midnight."""
+    start = day_bounds(first.isoformat(), zone)[0]
+    cold = [
+        *conn.execute(
+            select(archive.c.ts).where(archive.c.ts >= start, archive.c.out_temp <= area.FROST)
+        ).scalars(),
+        *conn.execute(
+            select(import_hourly.c.hour_ts).where(
+                import_hourly.c.hour_ts >= start,
+                import_hourly.c.obs == "out_temp",
+                import_hourly.c.min <= area.FROST,
+            )
+        ).scalars(),
+        *conn.execute(
+            select(daily_summary.c.min_ts).where(
+                daily_summary.c.day >= first.isoformat(),
+                daily_summary.c.obs == "out_temp",
+                daily_summary.c.min <= area.FROST,
+            )
+        ).scalars(),
+    ]
+    return len({local_day(int(t) + DAY // 2, zone) for t in cold})
+
+
 def seasons(
     conn: Connection, settings: Settings, prim: list[dict[str, Any]], today: date
 ) -> dict[str, Any]:
@@ -771,13 +851,7 @@ def seasons(
     # frost nights since 1 Oct: area until the day before the station, station from its start
     area_end = min(today, start - timedelta(days=1))
     fa, fa_seen = area_count(season, area_end, frost) if area_end >= season else (0, 0)
-    fs = sum(
-        1
-        for k, v in sd.items()
-        if k >= max(season, start).isoformat()
-        and v.get("low") is not None
-        and v["low"] <= area.FROST
-    )
+    fs = frost_nights(conn, max(season, start), settings.zone)
     # normal by now: mean over the normals years, 1 Oct to today's date
     lo_y, hi_y = area.NORMALS
     counts = []
@@ -803,11 +877,12 @@ def seasons(
         )
     ).scalar()
     # growing degree days since 1 Jan: area until the station started, then the station
-    ga, _ = area_count(date(today.year, 1, 1), area_end, lambda r: _gdd(r["tmax"], r["tmin"]))
+    jan1 = date(today.year, 1, 1)
+    ga, _ = area_count(jan1, area_end, lambda r: _gdd(r["tmax"], r["tmin"]))
     gs = sum(
         _gdd(v.get("high"), v.get("low")) or 0.0
         for k, v in sd.items()
-        if k >= max(start, date(today.year, 1, 1)).isoformat()
+        if k >= max(start, jan1).isoformat()
     )
     return {
         "season_start": season.isoformat(),
@@ -824,6 +899,7 @@ def seasons(
         "chill": {"station": _r((chill_s or 0) / 3600, 0), "area": None, "normal": None},
         "gdd": {
             "area": round(ga),
+            "area_until": area_end.isoformat() if area_end >= jan1 else None,
             "station": round(gs),
             "total": round(ga + gs),
             "normal": _r(statistics.fmean(gdd_norm), 0) if gdd_norm else None,
@@ -886,7 +962,7 @@ SENSORS = (  # name, value that shows it reports, battery fields, battery level 
     ("Black globe (WN38)", "globe_temp", ("wn38_voltage",), None),
     ("Rain bucket (WH40)", "bucket_rain_total", ("bucket_voltage",), "bucket_battery"),
     ("Lightning (WH57)", "lightning_battery", (), "lightning_battery"),
-    ("", "extra_temp1", (), None),  # shown only with ALMANAC_EXTRA_TEMP1_LABEL as its name
+    *(("", name, (), None) for name in EXTRA_TEMPS),  # shown only with a label as its name
     ("Gateway (pressure, indoor)", "pressure_rel", (), None),
 )
 
@@ -900,8 +976,8 @@ def _battery_codes(payload: dict[str, Any]) -> dict[str, Any]:
         if str(item.get("id", "")).lower() == "0xa1" and "battery" in item:
             out["globe_temp"] = item["battery"]
     for item in payload.get("ch_aisle") or []:
-        if str(item.get("channel")) == "1" and "battery" in item:
-            out["extra_temp1"] = item["battery"]
+        if "battery" in item:
+            out[f"extra_temp{item.get('channel')}"] = item["battery"]
     return out
 
 
@@ -912,6 +988,95 @@ def _level(conn: Connection, name: str) -> Any:
         select(val).where(val.is_not(None)).order_by(raw_reading.c.ts.desc()).limit(1)
     ).scalar()
     return None if v is None else str(int(v))
+
+
+# ---------------------------------------------------------------- Rain check (piezo vs bucket)
+
+RAIN_CHECK_MIN = 0.10  # inches; days with less on both gauges are left out
+RAIN_CHECK_DAYS = 30
+RAIN_CHECK_TRUST = 5  # rainy days before the summary gives a percentage
+RAIN_CHECK_SILENT = 600  # seconds one gauge may be silent before its day is left out
+
+
+def rain_check_rows(days: dict[str, tuple[float, float]]) -> list[dict[str, Any]]:
+    """Per local day (piezo, bucket) -> the rainy days (either gauge at least 0.10 in), newest
+    first, at most 30. Difference is piezo minus bucket; its percentage is of the bucket."""
+    out = []
+    for day in sorted(days, reverse=True):
+        p, b = days[day]
+        if max(p, b) < RAIN_CHECK_MIN - 1e-9:
+            continue
+        out.append(
+            {
+                "day": day,
+                "piezo": round(p, 2),
+                "bucket": round(b, 2),
+                "diff": round(p - b, 2),
+                "pct": round((p - b) / b * 100) if b > 0 else None,
+                "raw": (p, b),
+            }
+        )
+        if len(out) == RAIN_CHECK_DAYS:
+            break
+    return out
+
+
+def rain_check_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """How far the piezo reads from the bucket over the shown days: the percentage of the summed
+    bucket, rounded; None with fewer than RAIN_CHECK_TRUST days."""
+    n = len(rows)
+    sp = sum(r["raw"][0] for r in rows)
+    sb = sum(r["raw"][1] for r in rows)
+    if n < RAIN_CHECK_TRUST or sb <= 0:
+        return {"days": n, "pct": None, "matches": False}
+    x = (sp - sb) / sb * 100
+    return {"days": n, "pct": round(x), "matches": abs(x) < 2}
+
+
+def rain_check(conn: Connection, zone: ZoneInfo, now: int) -> dict[str, Any]:
+    """Piezo against the WH40 bucket per local day, from the bucket's first reading. A day is left
+    out (``left_out``) when one gauge was silent while the other had rain, and so is the day the
+    silent one came back: its counter then gives that rain all at once."""
+    first = conn.execute(
+        select(func.min(archive.c.ts)).where(archive.c.bucket_rain.is_not(None))
+    ).scalar()
+    if first is None:
+        return {"since": None, "rows": [], "left_out": [], "summary": rain_check_summary([])}
+    rows = conn.execute(
+        select(archive.c.ts, archive.c.rain, archive.c.bucket_rain)
+        .where(archive.c.ts >= max(int(first), now - 400 * DAY))
+        .order_by(archive.c.ts)
+    ).all()
+    days: dict[str, tuple[float, float]] = {}
+    out: set[str] = set()
+    since: int | None = None  # one gauge silent since, the days and the rain meanwhile
+    quiet: set[str] = set()
+    fell = 0.0
+    for ts, p, b in rows:
+        k = local_day(int(ts), zone)
+        dp, db = days.get(k, (0.0, 0.0))
+        days[k] = (dp + float(p or 0.0), db + float(b or 0.0))
+        if (p is None) != (b is None):
+            since = int(ts) if since is None else since
+            quiet.add(k)
+            fell += float(p or 0.0) + float(b or 0.0)
+        elif since is not None and p is not None:
+            if fell > 0 and int(ts) - since > RAIN_CHECK_SILENT:
+                out |= quiet | {k}
+            since, quiet, fell = None, set(), 0.0
+    if fell > 0:  # still silent
+        out |= quiet
+    shown = rain_check_rows({k: v for k, v in days.items() if k not in out})
+    left_out = rain_check_rows({k: v for k, v in days.items() if k in out})
+    summary = rain_check_summary(shown)
+    for r in shown:
+        del r["raw"]
+    return {
+        "since": local_day(int(first), zone),
+        "rows": shown,
+        "left_out": [r["day"] for r in left_out],
+        "summary": summary,
+    }
 
 
 def station_view(settings: Settings, now: int | None = None) -> dict[str, Any]:
@@ -930,10 +1095,10 @@ def station_view(settings: Settings, now: int | None = None) -> dict[str, Any]:
         sensors = []
         codes = _battery_codes(json.loads(latest[1])) if latest else {}
         for name, key, volts, level in SENSORS:
-            if key == "extra_temp1":
-                if not settings.extra_temp1_label:
+            if key in EXTRA_TEMPS:
+                name = str(getattr(settings, f"{key}_label"))
+                if not name:
                     continue
-                name = settings.extra_temp1_label
             heard = conn.execute(
                 select(func.max(raw_reading.c.ts)).where(
                     func.json_extract(raw_reading.c.checked, f"$.{key}").is_not(None)
@@ -965,6 +1130,7 @@ def station_view(settings: Settings, now: int | None = None) -> dict[str, Any]:
                     "volts": readings,
                     "code": codes.get(key) if level is None else _level(conn, level),
                     "mains": key == "pressure_rel",
+                    "flag": key in EXTRA_TEMPS,  # its code is 0 good, 1 low
                 }
             )
         flags = conn.execute(
@@ -989,6 +1155,7 @@ def station_view(settings: Settings, now: int | None = None) -> dict[str, Any]:
         hist = predict.history(conn, predict.current_night(now, settings))
         prim = area.days(conn, settings.area_primary)
         cross = area.days(conn, settings.area_crosscheck)
+        rain_chk = rain_check(conn, zone, now)
     # rejected readings by value and kind of check
     rejected: dict[tuple[str, str], int] = {}
     for key, reason, n in flags:
@@ -1071,6 +1238,7 @@ def station_view(settings: Settings, now: int | None = None) -> dict[str, Any]:
             predict.yard_offset(cc, hist, settings)[1] != predict.UNADJUSTED for cc in (True, False)
         ),
         "since": settings.start_day.isoformat(),
+        "rain_check": rain_chk,
         "area": {
             "primary": {
                 "id": settings.area_primary,
@@ -1142,6 +1310,23 @@ def register(app: FastAPI, api: APIRouter, settings: Settings) -> None:
         except ValueError as exc:
             raise HTTPException(422, "day must be YYYY-MM-DD") from exc
         return trends(settings, rng, d)
+
+    @api.get("/past/readings")
+    def past_readings() -> dict[str, Any]:
+        """Every reading that is recorded: its latest value and since when."""
+        return history.readings_view(settings)
+
+    @api.get("/past/history")
+    def past_history(
+        reading: str,
+        rng: Literal["24h", "7d", "30d", "1y"] = Query("24h", alias="range"),
+        back: int = Query(0, ge=0),
+    ) -> dict[str, Any]:
+        """One reading over a day, week, month or year; ``back`` steps that many ranges back."""
+        found = history.history_view(settings, reading, rng, back)
+        if found is None:
+            raise HTTPException(404, "no such reading is recorded")
+        return found
 
     @api.get("/past/calendar")
     def past_calendar() -> dict[str, Any]:

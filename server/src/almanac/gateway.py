@@ -5,7 +5,7 @@ groups of items. Values are strings with the unit inside ("2.50 mph", "40%") or 
 "unit" key. Items are named by the gateway's hexadecimal ids. The id -> value table below was
 matched against Home Assistant's Ecowitt entities.
 
-Units are converted to Almanac's storage units (US units, the design notes, Data). A unit Almanac
+Units are converted to Almanac's storage units (US units). A unit Almanac
 does not know leaves the value blank and is reported, never guessed.
 """
 
@@ -15,6 +15,8 @@ from datetime import datetime, tzinfo
 from typing import Any
 
 import httpx
+
+from .fields import EXTRA_TEMPS
 
 LIVEDATA_PATH = "/get_livedata_info"
 
@@ -91,7 +93,7 @@ def _convert(name: str, value: float, unit: str) -> float | None:
         "globe_temp",
         "wbgt",
         "in_temp",
-        "extra_temp1",
+        *EXTRA_TEMPS,
     }
     if temperature:
         return {"f": value, "c": value * 9 / 5 + 32}.get(u)
@@ -222,8 +224,9 @@ def parse_livedata(payload: dict[str, Any], zone: tzinfo | None = None) -> Parse
         _put(parsed, "pressure_abs", item.get("abs"))
         _put(parsed, "pressure_rel", item.get("rel"))
     for item in payload.get("ch_aisle") or []:
-        if str(item.get("channel")) == "1":
-            _put(parsed, "extra_temp1", item.get("temp"), item.get("unit"))
+        name = f"extra_temp{item.get('channel')}"
+        if name in EXTRA_TEMPS:
+            _put(parsed, name, item.get("temp"), item.get("unit"))
     return parsed
 
 

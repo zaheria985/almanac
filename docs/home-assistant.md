@@ -24,6 +24,59 @@ card reading `/api/v1/notice`), add the same origins to `ALMANAC_CORS_ORIGINS`.
 Both pages must be served the same way: a dashboard on `https://` cannot frame an `http://` page.
 Put Almanac behind the same reverse proxy (with TLS) as Home Assistant if you use `https://`.
 
+## Reading tonight's blanket and frost advice
+
+`GET /api/v1/page` answers with everything on the page; the advice is under `tonight`. **Check
+`known` first.**
+
+| Field | Meaning |
+| --- | --- |
+| `evening`, `start`, `end` | The night: its evening date and the window (epoch seconds) |
+| `known` | `true` when every hour of the night has station readings or a usable forecast. `false`: do not act on this night as if nothing were needed |
+| `unknown_reason` | Why not, in words: `no forecast`, `forecast is missing some hours`, `forecast has no wind`, `station readings are missing`; `null` when known |
+| `blankets` | A list of `{"horses", "garment"}`, the heavier answer where two differ. **`null` when not known**, never "no blankets" |
+| `blankets_yard`, `blankets_area`, `blankets_differ` | The answer by the yard's wind and by the forecast (area) wind, and whether they differ |
+| `yard_low`, `area_low`, `coldest_feels`, `feels_yard`, `feels_area`, `blanket_basis` | The figures behind it (°F); `null` when not known |
+| `frost`, `frost_word` | `none`, `possible`, `likely` or `hard_freeze`, and the word shown; `null` when not known |
+| `correction_lighter` | `true` when the yard correction learned from past nights makes the advice lighter than the area forecast. `blankets` and `frost` then carry the area low's answer |
+| `blankets_area_low`, `frost_yard_low`, `frost_yard_low_word` | Only then: the blankets by the area low (`null` when the same), and the frost level by the corrected yard low |
+| `blankets_at_least` | Only when not known: the same list, with what the known hours already call for, `garment` `null` where nothing yet |
+| `frost_at_least`, `frost_at_least_word` | Only when not known: the frost level already reached in the known hours, or `null` |
+| `known_low`, `known_feels` | The lowest figures among the hours that are known, always given |
+| `shown` | The same figures as the page shows them, as text without the degree sign: whole degrees, or one decimal where a whole number would contradict the advice |
+
+The frost warning in `yard_warnings`, and so in `/api/v1/notice`, is still raised for a frost
+already reached while the rest of the night is not known.
+
+## The dashboard notice
+
+`GET /api/v1/notice` is a small answer to poll once a minute, for a strip that shows only while
+there is a weather notice.
+
+| Field | Meaning |
+| --- | --- |
+| `state` | `none`, `yard` or `area` (a Weather Service warning; it wins over a yard warning) |
+| `text`, `count` | The first notice in a few words, and how many there are |
+| `items` | Each notice: `kind`, `text`, `severity`, `until` (words), `ends` (epoch seconds), `starts` (epoch seconds, only for a warning that is out but starts later; `text` then says "from") |
+| `alerts`, `forecast` | Whether Almanac could look: `state` and `last_ok_ts`. `ok`; `old` (forecast only: over 2 hours); `unavailable`; `off` (no position set, so nothing is fetched) |
+| `ts` | When this was answered |
+
+**`state` `none` with `alerts.state` `unavailable` means "not known", not "no warnings".** The
+same goes for the forecast and frost. Neither ever raises the notice by itself.
+
+## Is the station heard?
+
+`stale` in `GET /api/v1/page` goes by the last outdoor temperature:
+
+| Field | Meaning |
+| --- | --- |
+| `stale`, `age_s`, `last_ok_ts` | Whether the outdoor temperature is too old to show as current, its age in seconds, and its time |
+| `why` | `null` when all is well; `station` (the gateway does not answer), `outdoor` (it answers, without its outdoor sensors), `temperature` (only the outdoor temperature is missing), `saving` (readings come but cannot be stored) |
+| `since` | The time that goes with `why`, or `null` when it was never heard |
+| `gateway_ok_ts` | The last answer from the gateway |
+
+`current.raining` is `null` when there is no rain reading from now.
+
 ## Sending lightning strikes for the map (push)
 
 The LIGHTNING card's numbers come from your own WH57 sensor. The map underneath shows network

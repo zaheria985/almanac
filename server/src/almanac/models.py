@@ -84,7 +84,7 @@ forecast_fetch = Table(
     Column("url", Text, nullable=False),
     # "hourly" / "daily" / "grid" / "alerts" (Weather Service), "air" (Open-Meteo), "points",
     # "pollen" (Kleenex pollen forecast).
-    # Phase 1 rows (raw hourly bodies) carry "hourly".
+    # Rows from the first versions (raw hourly bodies) carry "hourly".
     Column("kind", String(16), nullable=False, server_default="hourly"),
     Column("status", Integer, nullable=False),  # HTTP status, 0 for no answer
     Column("body", Text, nullable=False),  # the parsed forecast (JSON), or the error
@@ -136,6 +136,22 @@ area_daily = Table(
     Column("snow", Float),  # inches of snowfall
     Column("flags", Text, nullable=False, server_default="{}"),  # JSON: value -> NOAA flags
     Column("fetched_ts", Integer, nullable=False),
+)
+
+# Network lightning strikes within 60 miles (Blitzortung, from Home Assistant), kept forever as
+# miles east and north of home, never as coordinates. ``strike_hour``: the hours in which the feed
+# was heard, so an hour without strikes can be told from an hour without the feed.
+area_strike = Table(
+    "area_strike",
+    metadata,
+    Column("ts", Float, primary_key=True),
+    Column("east", Float, primary_key=True),
+    Column("north", Float, primary_key=True),
+)
+strike_hour = Table(
+    "strike_hour",
+    metadata,
+    Column("hour_ts", Integer, primary_key=True, autoincrement=False),
 )
 
 # Small key -> JSON values the collector carries across restarts (rain counter, quality-check

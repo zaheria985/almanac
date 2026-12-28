@@ -37,7 +37,7 @@ class Settings(BaseSettings):
     frame_ancestors: Annotated[list[str], NoDecode] = []
     # The gateway's local web interface, e.g. http://<gateway LAN address>. Empty: no polling.
     gateway_url: str = ""
-    poll_interval: int = 60  # seconds between polls (the design notes: "about once a minute")
+    poll_interval: int = 60  # seconds between polls
     gateway_timeout: float = 10.0  # seconds per request
     # "auto" polls when gateway_url is set; "on"/"off" force it.
     collector: Literal["auto", "on", "off"] = "auto"
@@ -45,7 +45,7 @@ class Settings(BaseSettings):
     # readings. Days before it are never shown as station days; the history import starts here.
     station_start: date | None = None
     # Calibration offsets, plain numbers added to a measured value, as JSON:
-    # ALMANAC_CALIBRATION='{"out_temp": -0.5}' (the design notes, Data, quality check 4).
+    # ALMANAC_CALIBRATION='{"out_temp": -0.5}'.
     calibration: dict[str, float] = {}
     # Overrides of the quality-check limits (almanac/qc.py), as JSON, for example
     # ALMANAC_QC_LIMITS='{"out_temp": {"spike_per_min": 6}}'.
@@ -87,19 +87,19 @@ class Settings(BaseSettings):
     blanket_none: str = "no blankets"
     # What counts as a calm, clear night (forecast night-average wind and sky cover), and how
     # many scored nights before a yard correction is learned; until then the area forecast low
-    # is used with nothing taken off (the design notes, Yard correction 4).
+    # is used with nothing taken off.
     calm_wind_mph: float = 5.0
     clear_sky_pct: float = 30.0
     yard_learn_after_nights: int = 30
     # Yard wind ratio (station hourly mean wind / forecast wind, night-window hours): median of
     # the paired hours, clamped, recomputed daily; "known" once this many nights each have at
-    # least yard_wind_min_hours paired hours (the decision notes, Yard wind).
+    # least yard_wind_min_hours paired hours.
     yard_wind_known_after_nights: int = 14
     yard_wind_min_hours: int = 4
     yard_wind_ratio_min: float = 0.2
     yard_wind_ratio_max: float = 1.0
     yard_wind_lookback_nights: int = 60
-    # Frost risk and yard warnings (the design notes, Warnings); every threshold is a setting.
+    # Frost risk and yard warnings; every threshold is a setting.
     frost_f: float = 36.0
     freeze_f: float = 32.0
     hard_freeze_f: float = 28.0
@@ -124,7 +124,9 @@ class Settings(BaseSettings):
     # Label for the gateway's channel 1 temperature sensor (WN31/WH31 style extra sensor), shown
     # on the past pages' station list. Empty: the channel is still stored but not shown.
     extra_temp1_label: str = ""
-    # Area history (docs/formulas.md): NOAA daily summaries (GHCN-Daily ids such as
+    extra_temp2_label: str = ""  # the same for channels 2 and 3
+    extra_temp3_label: str = ""
+    # Area history (docs/operations.md): NOAA daily summaries (GHCN-Daily ids such as
     # USC00123456) for a primary climate station and an optional cross-check station, kept in
     # their own table and never mixed into the station record. Names come from the
     # *_name settings (or the id). The first load is a command (python -m almanac.cli
@@ -141,12 +143,12 @@ class Settings(BaseSettings):
     area_refresh_days: int = 120
     area_request_pause: float = 2.0  # seconds between requests to NOAA
 
-    # Lightning map (the decision notes, Lightning map): network strikes from Home Assistant's
+    # Lightning map: network strikes from Home Assistant's
     # Blitzortung integration, read over the LAN from HA's REST API (GET /api/states) with a
     # long-lived token (give it as a swarm secret: ALMANAC_HA_TOKEN_FILE). "auto": on when the
     # URL, the token and the position are all set. Nothing else is sent anywhere.
     # "push": no poller and no token; Home Assistant POSTs its current strikes to
-    # /api/v1/strikes/ingest instead (the decision notes, Lightning map: push).
+    # /api/v1/strikes/ingest instead.
     ha_url: str = ""
     ha_token: SecretStr = SecretStr("")
     strikes: Literal["auto", "on", "off", "push"] = "auto"

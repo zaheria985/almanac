@@ -1,5 +1,5 @@
 """History import: Home Assistant's hourly long-term statistics for the station, from an export
-FILE, into the archive and daily layers (the design notes, Data, "History import").
+FILE, into the archive and daily layers.
 
 File format "almanac-ha-statistics/1" (JSON, described in docs/operations.md):
 

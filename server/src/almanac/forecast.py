@@ -1,7 +1,8 @@
-"""Forecast, alerts and air quality fetching, and the forecast archive (the design notes, Data:
-"Each forecast the app fetches is stored with its fetch time").
+"""Forecast, alerts and air quality fetching, and the forecast archive: each
+forecast the app fetches is stored with its fetch time.
 
-- National Weather Service (api.weather.gov): the point lookup once a week, then the hourly
+- National Weather Service (api.weather.gov): the point lookup once a week (sooner when the
+  address it gave is no longer there), then the hourly
   forecast, the day/night forecast and the raw grid (for sky cover and gusts) every
   ALMANAC_FORECAST_INTERVAL, and the active alerts for the point every ALMANAC_ALERT_INTERVAL.
 - Open-Meteo air quality (no account or key): current US AQI and particulates, with the
@@ -48,7 +49,18 @@ AIR_URL = (
     "&current=us_aqi,pm2_5,pm10,ozone&timezone=UTC"
 )
 POINTS_MAX_AGE = 7 * 86400
-SCORE_FROM_HOUR = 16  # the afternoon prediction is written from 4 pm (the design notes, Warnings)
+GONE = {301, 308, 400, 404, 410}  # answers that say the forecast is not at this address
+FORECASTS = (
+    ("hourly", "hourly", nws.parse_forecast),
+    ("daily", "forecast", nws.parse_forecast),
+    ("grid", "grid", nws.parse_grid),
+)
+FETCH_CAP = 20  # seconds one fetch may take in all; the client's own timeout is per read
+# Seconds one round of forecasts may take in all. Below the shortest ALMANAC_ALERT_INTERVAL (120),
+# so slow services never hold up the next alert check.
+FORECAST_CAP = 90
+RETRY_AFTER = 600  # seconds before the forecast is tried again when it could not be saved
+SCORE_FROM_HOUR = 16  # the afternoon prediction is written from 4 pm
 
 
 def _pos(settings: Settings) -> tuple[str, str]:
@@ -88,6 +100,15 @@ def save(
         _status(conn, kind, ok, ts, None if ok else body[:300])
 
 
+async def save_failure(kind: str, url: str, ts: int, status: int, msg: str) -> None:
+    """Note a failed fetch. Never raises: with a full disk or a locked database the note is
+    lost, and the loop that asked for it must go on."""
+    try:
+        await asyncio.to_thread(save, kind, url, ts, status, msg, False)
+    except Exception as exc:
+        log.warning("the failed %s fetch could not be saved: %s", kind, exc)
+
+
 async def fetch(
     client: httpx.AsyncClient,
     kind: str,
@@ -95,8 +116,10 @@ async def fetch(
     parse: Callable[[Any], Any],
     dedupe: bool = False,
     agent: str = USER_AGENT,
+    gone: list[str] | None = None,
 ) -> Any:
-    """Fetch, parse, store. Returns the parsed value, or None when the fetch failed.
+    """Fetch, parse, store. Returns the parsed value, or None when the fetch failed; ``kind`` is
+    then added to ``gone`` if the answer says there is nothing at this address.
 
     Any failure, including an answer that arrives (HTTP 200) but does not parse, is stored as a
     failed row (status 0 for "answered, not parsed"), never as a good 200 row: the page reads
@@ -105,16 +128,19 @@ async def fetch(
     accept = "application/geo+json" if url.startswith(NWS) else "application/json"
     status = 0
     try:
-        response = await client.get(url, headers={"User-Agent": agent, "Accept": accept})
+        async with asyncio.timeout(FETCH_CAP):
+            response = await client.get(url, headers={"User-Agent": agent, "Accept": accept})
         status = response.status_code
         if status != 200:
             raise ValueError(f"HTTP {status}: {response.text[:200]}")
         parsed = parse(response.json())
     except Exception as exc:  # whatever went wrong, the last good row stays the newest good one
         msg = f"{type(exc).__name__}: {exc}"
+        if gone is not None and status in GONE:
+            gone.append(kind)
         if status == 200:
             msg, status = f"HTTP 200, not parsed: {msg}", 0
-        await asyncio.to_thread(save, kind, url, ts, status, msg, False)
+        await save_failure(kind, url, ts, status, msg)
         log.warning("%s fetch failed: %s", kind, msg[:200])
         return None
     body = json.dumps(parsed, separators=(",", ":"))
@@ -133,12 +159,18 @@ def parse_air(body: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-async def points(client: httpx.AsyncClient, settings: Settings) -> dict[str, Any] | None:
+async def points(
+    client: httpx.AsyncClient, settings: Settings, again: bool = False
+) -> dict[str, Any] | None:
+    """The forecast addresses for the position, asked for once a week, or now with ``again``."""
     lat, lon = _pos(settings)
     with read_conn() as conn:
         cached = get_state(conn, "nws_points")
+    if cached and not all(cached.get(key) for _, key, _ in FORECASTS):
+        cached = None  # an earlier release could keep empty addresses
     now = int(time.time())
-    if cached and cached.get("pos") == [lat, lon] and now - cached.get("ts", 0) < POINTS_MAX_AGE:
+    fresh = cached and cached.get("pos") == [lat, lon] and now - cached["ts"] < POINTS_MAX_AGE
+    if cached and fresh and not again:
         return dict(cached)
     found = await fetch(
         client, "points", f"{NWS}/points/{lat},{lon}", nws.parse_points, agent=user_agent(settings)
@@ -152,15 +184,30 @@ async def points(client: httpx.AsyncClient, settings: Settings) -> dict[str, Any
 
 
 async def forecast_cycle(client: httpx.AsyncClient, settings: Settings) -> None:
+    try:
+        async with asyncio.timeout(FORECAST_CAP):
+            await _fetch_forecasts(client, settings)
+    except TimeoutError:
+        log.warning("forecast fetching stopped after %s s", FORECAST_CAP)
+    await asyncio.to_thread(update_scorecard, settings)
+
+
+async def _fetch_forecasts(client: httpx.AsyncClient, settings: Settings) -> None:
     pts = await points(client, settings)
     if pts is not None:
         ua = user_agent(settings)
-        await fetch(client, "hourly", pts["hourly"], nws.parse_forecast, agent=ua)
-        await fetch(client, "daily", pts["forecast"], nws.parse_forecast, agent=ua)
-        await fetch(client, "grid", pts["grid"], nws.parse_grid, agent=ua)
+        gone: list[str] = []
+        asked = False
+        for kind, key, parse in FORECASTS:
+            await fetch(client, kind, pts[key], parse, agent=ua, gone=gone)
+            if gone and not asked:  # moved: ask for the address again, once a cycle at most
+                asked = True
+                new = await points(client, settings, again=True)
+                if new is not None and new[key] != pts[key]:
+                    pts = new
+                    await fetch(client, kind, pts[key], parse, agent=ua)
     lat, lon = _pos(settings)
     await fetch(client, "air", AIR_URL.format(lat=lat, lon=lon), parse_air)
-    await asyncio.to_thread(update_scorecard, settings)
 
 
 async def alert_cycle(client: httpx.AsyncClient, settings: Settings) -> None:
@@ -180,7 +227,7 @@ async def alert_cycle(client: httpx.AsyncClient, settings: Settings) -> None:
 
 def latest(conn: Connection, kind: str) -> tuple[int, Any] | None:
     """The newest good fetch of a kind: (fetch time, parsed body). A stored 200 row that is not
-    JSON (a phase 1 raw body, or an error text from an older release) is skipped, so it never
+    JSON (a raw body, or an error text from an older release) is skipped, so it never
     hides the good row before it."""
     rows = recent(conn, kind, 1)
     return rows[0] if rows else None
@@ -188,7 +235,7 @@ def latest(conn: Connection, kind: str) -> tuple[int, Any] | None:
 
 def recent(conn: Connection, kind: str, keep: int = 20) -> list[tuple[int, Any]]:
     """Up to ``keep`` good fetches of a kind, newest first, among the newest 20 stored (non-JSON
-    200 rows skipped as in latest)."""
+    200 rows skipped as in latest, and forecasts whose values are not numbers)."""
     rows = conn.execute(
         select(forecast_fetch.c.ts, forecast_fetch.c.body)
         .where(forecast_fetch.c.kind == kind, forecast_fetch.c.status == 200)
@@ -198,9 +245,12 @@ def recent(conn: Connection, kind: str, keep: int = 20) -> list[tuple[int, Any]]
     out: list[tuple[int, Any]] = []
     for ts, body in rows:
         try:
-            out.append((int(ts), json.loads(body)))
+            parsed = json.loads(body)
         except ValueError:
             continue
+        if not nws.usable(kind, parsed):
+            continue
+        out.append((int(ts), parsed))
         if len(out) >= keep:
             break
     return out
@@ -270,10 +320,11 @@ def update_scorecard(settings: Settings, now: int | None = None) -> None:
         if local.hour < SCORE_FROM_HOUR:
             return
         hourly, grid = latest(conn, "hourly"), latest(conn, "grid")
-        if hourly is None:
-            return
+        if hourly is None or now - hourly[0] > settings.forecast_unavailable_after:
+            return  # too old for the page is too old to be scored and learned from
         evening = local.date()
-        sky = grid[1]["sky"] if grid else {}
+        fresh = grid is not None and now - grid[0] <= settings.forecast_unavailable_after
+        sky = grid[1]["sky"] if grid and fresh else {}
         p = predict.predict_night(
             evening,
             hourly[1]["periods"],
@@ -283,19 +334,26 @@ def update_scorecard(settings: Settings, now: int | None = None) -> None:
             now,
             yard_wind=yard_wind_for(conn, evening, now, settings),
         )
-        if p is not None and p["forecast_hours"] and now < p["end"]:
+        if p["known"]:  # a night the forecast does not cover is no prediction to score
             predict.record_prediction(conn, p, hourly[1]["periods"], now)
 
 
 async def run_forever(settings: Settings) -> None:  # pragma: no cover - the endless loop
+    """Alerts first and on time: the forecasts come after them, with a cap on their time."""
     async with httpx.AsyncClient(timeout=30.0) as client:
         next_forecast = 0.0
         while True:
+            started = time.monotonic()
+            try:
+                await alert_cycle(client, settings)
+            except Exception:
+                log.exception("the alert check failed")
             try:
                 if time.monotonic() >= next_forecast:
                     next_forecast = time.monotonic() + settings.forecast_interval
                     await forecast_cycle(client, settings)
-                await alert_cycle(client, settings)
             except Exception:
                 log.exception("forecast fetching failed")
-            await asyncio.sleep(settings.alert_interval)
+                next_forecast = min(next_forecast, time.monotonic() + RETRY_AFTER)
+            elapsed = time.monotonic() - started
+            await asyncio.sleep(max(1.0, settings.alert_interval - elapsed))
