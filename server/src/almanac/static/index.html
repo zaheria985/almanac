@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Almanac - Weather</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/vendor/roboto/roboto.css">
+<link rel="stylesheet" href="/static/vendor/mdi/mdi-subset.css">
+<link rel="stylesheet" href="/static/weather.css">
+</head>
+<body>
+
+<div class="ticker" id="ticker"><div class="track" id="ticker-track"><span class="run">&mdash;</span></div></div>
+
+<!-- special (storm) display: shown instead of the normal layout while a Weather Service warning
+     is in force (or with ?storm=test); mockup almanac-special-display-v2-desktop.png -->
+<div id="special" hidden>
+ <div class="ticker sp-ticker" id="sp-ticker"><div class="track" id="sp-track"><span class="run">&mdash;</span></div></div>
+ <div class="sp-test" id="sp-test" hidden><span class="mdi mdi-alert-outline"></span>TEST &mdash; not a real alert. This is a sample; the readings, forecast and radar are real.</div>
+ <div class="banner" id="sp-banner"></div>
+ <div class="card sp-full" id="sp-full" hidden></div>
+ <div class="agrid">
+  <div class="col">
+   <div class="card">
+    <div class="ctitle"><span class="t">RIGHT NOW</span><span class="tag st">Your station</span></div>
+    <div class="now live">
+     <div class="temp" id="sp-temp">&mdash;</div>
+     <div class="wbig" id="sp-wind">&mdash;</div>
+    </div>
+    <div class="lrow live" style="margin-top:12px"><span class="k"><span class="mdi mdi-weather-pouring" style="color:#7DD3FC"></span>Rain rate</span><span class="v" style="color:#7DD3FC" id="sp-rain">&mdash;</span></div>
+    <div class="lrow live"><span class="k"><span class="mdi mdi-gauge" style="color:#60a5fa"></span>Pressure</span><span class="v" id="sp-press">&mdash;</span></div>
+    <div class="sp-where" id="sp-place"></div>
+   </div>
+   <div class="wbox yard" id="sp-yard" hidden></div>
+   <div class="card">
+    <div class="ctitle"><span class="t">LAST 60 MIN</span><span class="tag st">Your station</span></div>
+    <svg id="sp-mini" class="live" viewBox="0 0 520 220" style="width:100%;display:block"></svg>
+    <div class="legend sp-legend"><span><i style="background:#2dd4bf"></i>Gust (mph)</span><span><i style="background:#7DD3FC;height:10px"></i>Rain rate (in/h)</span></div>
+   </div>
+   <div class="card">
+    <div class="ctitle"><span class="t">NEXT 6 HOURS</span><span class="tag ar">Area</span></div>
+    <div id="sp-six"><span class="quiet nb">&mdash;</span></div>
+   </div>
+   <button class="back" id="sp-back" type="button"><span class="mdi mdi-arrow-left"></span>back to normal page</button>
+  </div>
+  <div class="col">
+   <div class="radar sp-radar" id="sp-radar">
+    <div class="rl"><span class="t">RADAR</span><span class="tag ar" style="background:rgba(2,6,23,.65)">Area</span></div>
+    <div class="note" id="sp-radar-note">radar needs the place's position (settings)</div>
+   </div>
+   <div class="blk" id="sp-streams"></div>
+  </div>
+ </div>
+</div>
+
+ <div class="card band" id="band" style="grid-template-columns:300px minmax(0,1fr) 520px;margin-bottom:8px">
+  <div class="big"><div class="t live" id="h-temp">&mdash;<span>&deg;F</span></div><div class="c" id="h-cond"></div><div class="w"><span id="h-place"></span><span id="h-time" class="live"></span> <span class="tag st">Your station</span></div><div class="u" id="h-upd"></div></div>
+  <div class="live"><div class="tbar" id="tbar"></div>
+   <div class="tiles">
+    <div class="tile"><span class="mdi mdi-thermometer-lines" style="color:#3fb6a8"></span><div class="v" id="t-feels">&mdash;</div><div class="l">Feels like</div></div>
+    <div class="tile"><span class="mdi mdi-water-thermometer" style="color:#5b8fd6"></span><div class="v" id="t-dew">&mdash;</div><div class="l">Dew point</div></div>
+    <div class="tile"><span class="mdi mdi-white-balance-sunny" style="color:#e3a33a"></span><div class="v" id="t-sun">&mdash;</div><div class="l">In sun</div></div>
+    <div class="tile"><span class="mdi mdi-trending-neutral" id="t-ph-ic" style="color:#6bbf59"></span><div class="v" id="t-ph">&mdash;</div><div class="l">Per hour</div></div>
+   </div>
+  </div>
+  <div class="p4 live">
+   <div class="tp wind"><div class="h wind"><span class="mdi mdi-weather-windy"></span>WIND</div><div class="vals"><span class="bv"><span id="w-spd">&mdash;</span> <small>mph</small></span><span class="sv" id="w-dir"></span></div><div class="sv" style="margin-top:2px">gust <b id="w-gust">&mdash;</b></div></div>
+   <div class="tp air"><div class="h air"><span class="mdi mdi-water-percent"></span>AIR</div><div class="vals"><span class="bv"><span id="a-hum">&mdash;</span><small>% humid</small></span></div><div class="sv" style="margin-top:2px" id="a-press">pressure <b>&mdash;</b></div></div>
+   <div class="tp sun"><div class="h sun"><span class="mdi mdi-white-balance-sunny"></span>SUN</div><div class="sr"><div><span class="mdi mdi-weather-sunset-up"></span><div><div class="tt" id="s-rise">&mdash;</div><div class="ll">Sunrise</div></div></div><div><span class="mdi mdi-weather-sunset-down"></span><div><div class="tt" id="s-set">&mdash;</div><div class="ll">Sunset</div></div></div></div><div class="sv" style="margin-top:4px" id="s-uv">UV <b>&mdash;</b></div></div>
+   <div class="tp rain"><div class="h rain"><span class="mdi mdi-water-outline"></span>RAIN</div><div class="vals"><span class="bv" style="color:#cbd5e1" id="r-now">&mdash;</span></div><div class="sv" style="margin-top:2px">today <b id="r-today">&mdash;</b></div></div>
+  </div>
+ </div>
+
+<div class="warnrow">
+   <div class="wbox yard" id="w-yard"><span class="wl">YOUR YARD</span></div>
+   <div class="wbox area" id="w-area"><span class="wl">AREA &middot; NATIONAL WEATHER SERVICE</span></div>
+</div>
+<div class="grid">
+ <div class="col">
+  <div class="card o2" id="c-tonight">
+   <div class="ctitle"><span class="t">TONIGHT</span><span class="tag yd" id="tonight-tag">Your yard (predicted)</span></div>
+   <div id="tonight"><span class="quiet nb">&mdash;</span></div>
+  </div>
+  <div class="card o3" id="c-hourly" style="padding:10px 8px">
+   <div class="ctitle"><span class="t">NEXT 12 HOURS &middot; RAIN CHANCE</span><span class="tag ar">Area</span></div>
+   <div id="hourly"><span class="quiet nb">&mdash;</span></div>
+  </div>
+  <div class="card o4" id="c-daily" style="padding:10px 8px">
+   <div class="ctitle"><span class="t">8-DAY OUTLOOK</span><span class="tag ar">Area</span></div>
+   <div id="daily"><span class="quiet nb">&mdash;</span></div>
+  </div>
+ </div>
+ <div class="col">
+  <div class="card o5">
+   <div class="ctitle"><span class="t">WIND &middot; LAST 24H</span><span class="tag st">Your station</span></div>
+   <div class="windwrap live">
+    <div class="corner tl"><div class="v" style="color:#5fb8e8"><span id="wc-now">&mdash;</span><span style="font-size:.8rem;font-weight:700;opacity:.8"> mph</span></div><div class="l">Now</div></div>
+    <div class="corner tr"><div class="v" style="color:#e8843a"><span id="wc-gust">&mdash;</span><span style="font-size:.8rem;font-weight:700;opacity:.8"> mph</span></div><div class="l">Gust now</div></div>
+    <div class="corner bl"><div class="v" style="color:#e8843a"><span id="wc-1h">&mdash;</span><span style="font-size:.8rem;font-weight:700;opacity:.8"> mph</span></div><div class="l">1h max</div></div>
+    <div class="corner br"><div class="v" style="color:#e8843a"><span id="wc-day">&mdash;</span><span style="font-size:.8rem;font-weight:700;opacity:.8"> mph</span></div><div class="l">Max today</div></div>
+    <svg class="rose" id="rose" viewBox="22 22 396 396"></svg>
+   </div>
+   <div class="wavg live" id="w-avg">24h average from &mdash;</div>
+   <div style="text-align:center;font-size:15px;color:#9aa0a6;padding-top:4px" id="w-run">wind run today &mdash;</div>
+   <div class="wfoot"><span><i style="background:#5b8fd6"></i>0-5</span><span><i style="background:#3fb6a8"></i>5-10</span><span><i style="background:#e3c84a"></i>10-20</span><span><i style="background:#e8843a"></i>20+ mph</span></div>
+  </div>
+  <div class="card o6">
+   <div class="ctitle"><span class="t">TEMP + HUMIDITY</span><span class="tag st">Your station</span></div>
+   <svg id="tchart" class="live" viewBox="0 0 440 340" style="width:100%;display:block"></svg>
+   <div class="legend"><span><i style="background:linear-gradient(90deg,#5b8fd6,#3fb6a8,#6bbf59)"></i>Temperature</span><span><i style="background:rgba(91,143,214,.6)"></i>Humidity (right)</span></div>
+   <div style="text-align:center;font-size:15px;color:#9aa0a6;padding-bottom:6px" id="c-sunl">sunlight now &mdash;</div>
+   <div class="chiprow" id="ranges"><button class="chip on" data-r="24h"><span class="x">24H</span></button><button class="chip" data-r="7d"><span class="x">7D</span></button><button class="chip" data-r="30d"><span class="x">30D</span></button><button class="chip" data-r="1y"><span class="x">1Y</span></button></div>
+  </div>
+  <div class="card o7">
+   <div class="ctitle"><span class="t">RAIN</span><span class="tag st">Your station</span></div>
+   <div class="rgrid live">
+    <span class="chip"><span class="mdi mdi-clock-outline" style="color:#38bdf8"></span><span class="x" id="rn-hour">Hour &mdash;</span></span>
+    <span class="chip"><span class="mdi mdi-weather-rainy" style="color:#60a5fa"></span><span class="x" id="rn-today">Today &mdash;</span></span>
+    <span class="chip"><span class="mdi mdi-weather-pouring" style="color:#22d3ee"></span><span class="x" id="rn-event">Event &mdash;</span></span>
+    <span class="chip"><span class="mdi mdi-calendar-week" style="color:#3b82f6"></span><span class="x" id="rn-week">Wk &mdash;</span></span>
+    <span class="chip"><span class="mdi mdi-calendar-month" style="color:#a78bfa"></span><span class="x" id="rn-month">Mo &mdash;</span></span>
+    <span class="chip"><span class="mdi mdi-calendar" style="color:#c084fc"></span><span class="x" id="rn-year">Yr &mdash;</span></span>
+   </div>
+   <svg id="rbars" class="live" viewBox="0 0 440 128" style="width:100%;display:block;margin-top:8px"></svg>
+  </div>
+  <div class="card o11">
+   <div class="ctitle"><span class="t">PAST WEATHER</span><span class="tag st">Your station</span></div>
+   <div class="pline live"><span class="k">Yesterday</span><span id="p-yday">&mdash;</span></div>
+   <div class="pline live"><span class="k">This month</span><span id="p-month">&mdash;</span></div>
+   <div class="pline live"><span class="k">vs normal</span><span id="p-normal"><span class="quiet">area history not loaded yet</span></span><span class="tag hi">Area history</span></div>
+   <div class="pgo">
+    <a class="pill go" href="/past#day" style="justify-content:center;padding:0 4px"><span class="k"><span class="mdi mdi-calendar-search" style="color:#7DD3FC"></span><b style="font-size:15px">Any day</b></span></a>
+    <a class="pill go" href="/past#records" style="justify-content:center;padding:0 4px"><span class="k"><span class="mdi mdi-trophy-outline" style="color:#FCD34D"></span><b style="font-size:15px">Records</b></span></a>
+    <a class="pill go" href="/past#normals" style="justify-content:center;padding:0 4px"><span class="k"><span class="mdi mdi-leaf-maple" style="color:#e8843a"></span><b style="font-size:15px">Seasons</b></span></a>
+    <a class="pill go" href="/past#station" style="justify-content:center;padding:0 4px"><span class="k"><span class="mdi mdi-access-point" style="color:#3fb6a8"></span><b style="font-size:15px">Station</b></span></a>
+   </div>
+  </div>
+ </div>
+ <div class="col">
+  <div class="radar o8" id="radar">
+   <div class="rl"><span class="t">RADAR</span><span class="tag ar" style="background:rgba(2,6,23,.65)">Area</span></div>
+   <div class="note" id="radar-note">radar needs the place's position (settings)</div>
+  </div>
+  <div class="blk o9" id="streams"></div>
+  <div class="card o9" id="c-lightning">
+   <div class="ctitle"><span class="t">LIGHTNING</span><span class="tag st">Your station</span></div>
+   <div id="lightning" class="live"><span class="quiet nb">&mdash;</span></div>
+  </div>
+  <div class="card o10" id="c-aq">
+   <div class="ctitle"><span class="t">AIR QUALITY + POLLEN</span><span class="tag ar">Area</span></div>
+   <div id="aq"><span class="quiet nb">&mdash;</span></div>
+  </div>
+  <div class="card o12" style="padding:10px 12px">
+   <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+    <span class="ctitle" style="padding:0"><span class="t">MOON</span><span class="tag ar">Area</span></span>
+    <span style="flex:1"></span>
+    <span id="moon" style="font-size:15px;color:#e8e8e8;white-space:nowrap">&mdash;</span>
+   </div>
+  </div>
+ </div>
+</div>
+
+<div class="foot">Almanac &middot; station data since <span id="f-start">&mdash;</span></div>
+
+<script src="/static/chart-labels.js"></script>
+<script src="/static/special-rules.js"></script>
+<script src="/static/weather.js"></script>
+</body>
+</html>

@@ -1,0 +1,70 @@
+{
+ "sensor.my_station_outdoor_temperature": [
+  "out_temp",
+  "°F"
+ ],
+ "sensor.my_station_outdoor_humidity": [
+  "out_humidity",
+  "%"
+ ],
+ "sensor.my_station_dewpoint": [
+  "gw_dewpoint",
+  "°F"
+ ],
+ "sensor.my_station_feels_like": [
+  "gw_feels_like",
+  "°F"
+ ],
+ "sensor.my_station_wind_speed": [
+  "wind_speed",
+  "mph"
+ ],
+ "sensor.my_station_wind_gust": [
+  "wind_gust",
+  "mph"
+ ],
+ "sensor.my_station_solar_radiation": [
+  "solar_radiation",
+  "W/m²"
+ ],
+ "sensor.my_station_uv_index": [
+  "uv_index",
+  ""
+ ],
+ "sensor.my_station_black_globe_temperature": [
+  "globe_temp",
+  "°F"
+ ],
+ "sensor.my_station_wet_bulb_globe_temperature": [
+  "wbgt",
+  "°F"
+ ],
+ "sensor.my_station_vapour_pressure_deficit": [
+  "vpd",
+  "kPa"
+ ],
+ "sensor.my_station_absolute_pressure": [
+  "pressure_abs",
+  "inHg"
+ ],
+ "sensor.my_station_relative_pressure": [
+  "pressure_rel",
+  "inHg"
+ ],
+ "sensor.my_station_indoor_temperature": [
+  "in_temp",
+  "°F"
+ ],
+ "sensor.my_station_indoor_humidity": [
+  "in_humidity",
+  "%"
+ ],
+ "sensor.my_station_yearly_rain_piezo": [
+  "rain",
+  "in"
+ ],
+ "sensor.my_station_rain_rate_piezo": [
+  "rain_rate",
+  "in/h"
+ ]
+}

@@ -1,0 +1,16 @@
+.git
+.gitea
+.kanikocfg
+docs
+deploy
+server/tests
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/.coverage
+data
+server/data
+.env
+.github

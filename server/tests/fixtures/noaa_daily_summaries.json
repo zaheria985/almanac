@@ -1,0 +1,46 @@
+[
+ {
+  "DATE": "2024-03-05",
+  "STATION": "USC00999991",
+  "TMAX": "60",
+  "TMAX_ATTRIBUTES": ",,7,0800",
+  "TMIN": "35",
+  "TMIN_ATTRIBUTES": ",,7,0800",
+  "PRCP": "",
+  "PRCP_ATTRIBUTES": "",
+  "SNOW": "0.0",
+  "SNOW_ATTRIBUTES": ",,7,"
+ },
+ {
+  "DATE": "2024-03-06",
+  "STATION": "USC00999991",
+  "TMAX": "65",
+  "TMAX_ATTRIBUTES": ",,7,0800",
+  "TMIN": "40",
+  "TMIN_ATTRIBUTES": ",,7,0800",
+  "PRCP": "0.00",
+  "PRCP_ATTRIBUTES": ",,7,0800",
+  "SNOW": "0.0",
+  "SNOW_ATTRIBUTES": ",,7,"
+ },
+ {
+  "DATE": "2024-03-07",
+  "STATION": "USC00999991",
+  "TMAX": "70",
+  "TMAX_ATTRIBUTES": ",,7,0800",
+  "TMIN": "99",
+  "TMIN_ATTRIBUTES": ",I,7,0800",
+  "PRCP": "0.25",
+  "PRCP_ATTRIBUTES": "T,,7,0800"
+ },
+ {
+  "DATE": "2024-03-06",
+  "STATION": "USC00999992",
+  "TMAX": "66",
+  "TMAX_ATTRIBUTES": ",,7,0800",
+  "TMIN": "41",
+  "TMIN_ATTRIBUTES": ",,7,0800",
+  "PRCP": "0.00",
+  "PRCP_ATTRIBUTES": ",,7,0800"
+ }
+]

@@ -1,0 +1,48 @@
+# Almanac with Docker Compose: the app and its nightly backup, from one locally built image.
+#   cp .env.example .env    # edit it
+#   docker compose up -d --build
+# The image runs as uid 10001. Named volumes just work; if you switch to host folders, create
+# them first and `chown 10001` them. Keep the data on local disk (SQLite), not a network share.
+
+services:
+  almanac:
+    build: .
+    image: almanac:local
+    env_file: .env
+    environment:
+      ALMANAC_DATA_DIR: /data
+    ports:
+      - "8000:8000"
+    volumes:
+      - almanac-data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/healthz')"]
+      interval: 30s
+      timeout: 3s
+      start_period: 10s
+      retries: 3
+
+  # A checked copy of the database once at start and then daily at BACKUP_AT in TZ (from .env),
+  # newest KEEP kept. Restore: see docs/operations.md, Backups.
+  backup:
+    image: almanac:local
+    depends_on:
+      - almanac
+    command: ["python", "scripts/backup.py"]
+    environment:
+      TZ: ${TZ:-UTC}
+      DATA_DIR: /data
+      BACKUP_DIR: /backups
+      BACKUP_AT: "03:30"
+      KEEP: "14"
+    volumes:
+      - almanac-data:/data
+      - almanac-backups:/backups
+    healthcheck:
+      disable: true  # the image's check probes the API, which this container does not serve
+    restart: unless-stopped
+
+volumes:
+  almanac-data:
+  almanac-backups:

@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Almanac - Past weather</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/vendor/roboto/roboto.css">
+<link rel="stylesheet" href="/static/vendor/mdi/mdi-subset.css">
+<link rel="stylesheet" href="/static/past.css">
+</head>
+<body>
+<!-- Past weather: approved mockup almanac-past-weather-v1, eight tabs. Every
+     card is tagged YOUR STATION or AREA HISTORY; nothing is blended. -->
+<nav class="tabs" id="tabs">
+ <a class="back" href="/" id="back"><span class="mdi mdi-arrow-left"></span>Weather</a>
+ <a class="tab" href="#today" data-tab="today"><span class="mdi mdi-chart-bell-curve-cumulative"></span>Today in context</a>
+ <a class="tab" href="#day" data-tab="day"><span class="mdi mdi-calendar-search"></span>Any day</a>
+ <a class="tab" href="#records" data-tab="records"><span class="mdi mdi-trophy-outline"></span>Records</a>
+ <a class="tab" href="#trends" data-tab="trends"><span class="mdi mdi-chart-line"></span>Trends</a>
+ <a class="tab" href="#calendar" data-tab="calendar"><span class="mdi mdi-calendar-month"></span>Calendar</a>
+ <a class="tab" href="#rain" data-tab="rain"><span class="mdi mdi-chart-areaspline"></span>Rain by year</a>
+ <a class="tab" href="#normals" data-tab="normals"><span class="mdi mdi-sun-snowflake-variant"></span>Normals</a>
+ <a class="tab" href="#station" data-tab="station"><span class="mdi mdi-access-point"></span>Station</a>
+</nav>
+<div class="hdr" id="hdr"><span class="mdi mdi-database-clock-outline" style="font-size:20px;color:#9aa0a6"></span><b id="h-count">&mdash;</b><span id="h-tags"></span><span class="q" id="h-place"></span></div>
+
+<section data-v="today">
+ <div class="card">
+  <div class="ctitle"><span class="t">TODAY IN CONTEXT &middot; NEXT 36 HOURS</span><span class="tag ar">Area forecast</span><span class="tag yd" id="ctx-yard">Your yard (predicted)</span><span class="tag hi">Area history</span></div>
+  <div id="c36" class="chartbox"></div>
+  <div class="cap" id="c36-cap"></div>
+ </div>
+</section>
+
+<section data-v="day">
+ <div class="sect"><span class="mdi mdi-calendar-search" style="color:#7DD3FC"></span>ANY DAY <span class="sub">pick a date to see what your station recorded and what that date usually does</span></div>
+ <div class="g2">
+  <div class="card">
+   <div class="picker">
+    <button type="button" class="ar mdi mdi-chevron-left" id="d-prev" aria-label="Day before"></button>
+    <label class="d"><span class="mdi mdi-calendar" style="color:#7DD3FC"></span><span id="d-label">&mdash;</span><input type="date" id="d-input" aria-label="Pick a date"></label>
+    <button type="button" class="ar mdi mdi-chevron-right" id="d-next" aria-label="Day after"></button>
+   </div>
+   <div id="d-that"></div>
+  </div>
+  <div class="card" id="d-hist"></div>
+ </div>
+</section>
+
+<section data-v="records">
+ <div class="card" id="r-card"></div>
+</section>
+
+<section data-v="trends">
+ <div class="card">
+  <div class="tophead">
+   <span class="ctitle" style="padding:0"><span class="t">TRENDS</span><span class="tag st">Your station</span></span>
+   <span style="flex:1"></span>
+   <span class="seg" id="t-seg"><button type="button" data-r="24h">24h</button><button type="button" data-r="7d">7d</button><button type="button" data-r="30d">30d</button><button type="button" data-r="ytd">YTD</button><button type="button" data-r="5y">5y</button></span>
+  </div>
+  <div class="q note" id="t-note"></div>
+  <div class="lab">Temperature</div><div id="ctemp" class="chartbox"></div>
+  <div class="lab">Rain per day</div><div id="crain" class="chartbox"></div>
+  <div class="lab">Wind and gust</div><div id="cwind" class="chartbox"></div>
+  <div class="lab" style="padding-top:14px" id="t-tablehead">Hourly table</div>
+  <div class="tscroll"><table id="htab"></table></div>
+ </div>
+</section>
+
+<section data-v="calendar">
+ <div class="card">
+  <div class="tophead">
+   <span class="ctitle" style="padding:0"><span class="t" id="cal-title">CALENDAR &middot; DAILY HIGH</span><span class="tag hi">Area history</span><span class="tag st">Your station</span></span>
+   <span style="flex:1"></span>
+   <span class="seg" id="cal-seg"><button type="button" data-m="high" class="on">Temperature</button><button type="button" data-m="rain">Rainfall</button></span>
+  </div>
+  <div id="ccal" class="chartbox"></div>
+  <div id="ckey" class="chartbox" style="margin-top:6px"></div>
+ </div>
+</section>
+
+<section data-v="rain">
+ <div class="card">
+  <div class="ctitle"><span class="t">RAIN BY YEAR &middot; RUNNING TOTAL</span><span class="tag hi">Area history</span></div>
+  <div id="ccum" class="chartbox"></div>
+  <div class="cap" id="ccum-cap"></div>
+ </div>
+</section>
+
+<section data-v="normals">
+ <div class="g2">
+  <div class="card">
+   <div class="ctitle"><span class="t">NORMALS THROUGH THE YEAR</span><span class="tag hi">Area history</span></div>
+   <div id="cnorm" class="chartbox"></div>
+   <div class="cap" id="cnorm-cap"></div>
+  </div>
+  <div class="card">
+   <div class="ctitle"><span class="t">ONE DATE &middot; NORMALS AND RECORDS</span><span class="tag hi">Area history</span></div>
+   <div class="sels">
+    <label class="sel"><span class="q">Month</span><select id="n-month"></select><span class="mdi mdi-chevron-down"></span></label>
+    <label class="sel"><span class="q">Day</span><select id="n-day"></select><span class="mdi mdi-chevron-down"></span></label>
+   </div>
+   <div id="n-rows"></div>
+  </div>
+ </div>
+ <div class="card" style="margin-top:8px" id="s-card"></div>
+</section>
+
+<section data-v="station">
+ <div class="g3">
+  <div class="card" id="st-sensors"></div>
+  <div class="card" id="st-score"></div>
+  <div class="card" id="st-sources"></div>
+ </div>
+</section>
+
+<script src="/static/past.js"></script>
+</body>
+</html>

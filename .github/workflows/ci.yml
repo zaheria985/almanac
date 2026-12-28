@@ -1,0 +1,39 @@
+# Checks every push and pull request: lint, format, types, tests with the coverage gate, and a
+# Docker build. Nothing is pushed anywhere: no registry login and no secrets.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install
+        working-directory: server
+        run: uv sync --frozen
+      - name: Ruff
+        working-directory: server
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+      - name: Mypy
+        working-directory: server
+        run: uv run mypy
+      - name: Pytest with coverage gate
+        working-directory: server
+        run: uv run pytest --cov
+
+  docker:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image (not pushed)
+        run: docker build --tag almanac:ci .
